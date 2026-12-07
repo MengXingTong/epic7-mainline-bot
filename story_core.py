@@ -54,10 +54,12 @@ def map_info(f):
             sid=chapter+'-'+str(int(partial[1]))
             if not any(row['id']==sid for row in rows):rows.append(dict(id=sid,name=partial[2].strip(),word=word,inferred_prefix=True))
     hsv=cv2.cvtColor(f.image,cv2.COLOR_BGR2HSV)
+    from walking_map import walking_node_completion
     for row in rows:
         x,y=round(row['word']['x']),round(row['word']['y'])
         tile=hsv[max(95,y-245):max(96,y-35),max(0,x-95):min(1480,x+95)]
         row['marker_score']=int(np.count_nonzero((tile[:,:,0]>105)&(tile[:,:,0]<158)&(tile[:,:,1]>100)&(tile[:,:,2]>160)))
+        row['completion']=walking_node_completion(hsv,x,y)
     ranked=sorted(rows,key=lambda r:r['marker_score'],reverse=True)
     chosen=ranked[0] if ranked and ranked[0]['marker_score']>=80 and (len(ranked)==1 or ranked[0]['marker_score']>ranked[1]['marker_score']*2+20) else None
     title=next((w['text'] for w in f.words if 70<w['x']<500 and 10<w['y']<85),'旧版剧情地图')
@@ -372,6 +374,7 @@ class StoryController:
         self.context=self.context or self.book_id is not None
         self.entry_wait_until=0
         self.selection_failures={}
+        self.current_map=None
         self.walking=WalkingMapAdapter(self)
         if self.book_id in root.get('books',{}):
             old=self.book;old['mode']='farm' if self.goal and (SAINT_STAGE in old.get('stages',{}) or old.get('mode')=='farm') else 'progress'
@@ -433,12 +436,33 @@ class StoryController:
         start=(780,650 if dy<0 else 200 if dy>0 else 450)
         end=(max(100,min(1400,start[0]+dx)),max(120,min(750,start[1]+dy)))
         self.r.drag('后台移动剧情地图查找 '+desired,start,end);return True,.7
+    def current_stage_completion(self,f,map_result):
+        from mainline_map import read_stage_rating
+        rating=read_stage_rating(f)
+        if not rating:return map_result
+        result='cleared' if rating['count'] else 'uncleared'
+        if map_result in ('cleared','uncleared','conflict') and map_result!=result:return 'conflict'
+        return result
     def enter(self,f,stage,word):
         from entry_journal import can_enter,reserve_entry,finish_dispatch
         from pc_backend import TapNotSent
         desired=self.desired_stage()
         if desired and stage['id']!=desired:
             self.r.back('准备页编号不是目标 '+desired+'，返回地图重新选择');self.ticket=None;return True,.7
+        if not self.r.persist_progress and not self.walking.enabled:
+            from walking_map import text_key
+            page=self.current_map
+            rows=() if not page else [row for row in page['rows'] if row['id']==stage['id'] and
+                text_key(row['name'])==text_key(stage['name'])]
+            if len(rows)!=1 or text_key(page['region'])!=text_key(stage['region']) or not 0<=f.at-page['captured_at']<=120:
+                self.r.back('返回剧情地图核实当前关卡');self.ticket=None;return True,.7
+            result=self.current_stage_completion(f,rows[0]['completion'])
+            if result=='cleared':
+                self.book['last_cleared']=stage['id']
+                self.r.back('当前画面已显示通关，返回地图选下一关');self.ticket=None;return True,.7
+            if result!='uncleared':
+                return self.r.observe_progress_evidence('current_node_completion',dict(code='current_node_completion',
+                    reason='当前关卡的通关标记尚未可靠识别，继续读取画面。'))
         pending=[a for a in self.book['attempted'].values() if a['stage']==stage['id'] and a['id'] not in self.book['completed'] and not a.get('rejected_before_battle') and not can_enter(self.book,a['id'])]
         if pending:return self.wait('当前剧情关已有入场记录','结果不明不再次入场；保留全部记录和现场。')
         if stage['id'] in self.book['stages'] and not (self.goal and stage['id']==SAINT_STAGE):
@@ -457,7 +481,10 @@ class StoryController:
         intent=dict(id=uuid.uuid4().hex,stage=stage['id'],name=stage['name'],region=stage['region'],cost=required,stamina_before=available,start_epoch=time.time(),team_entry_mode=control['kind'],proof='当前准备页精确关卡编号与体力；'+control['proof'],evidence=self.r.evidence('story-entry-'+stage['id']))
         if stage.get('map_binding'):intent['map_binding']=copy.deepcopy(stage['map_binding'])
         dispatch=reserve_entry(self.book,intent['id'],intent);self.book['active']=intent
-        self.r.save()  # Persist full per-run intent BEFORE the only entry click.
+        if not self.r.persist_progress:
+            from runner import event
+            event('story_entry_intent',dispatch=dispatch)
+        self.r.save()
         self.entry_wait_until=time.monotonic()+15;self.ticket=None
         try:result=self.act('剧情关卡入场 '+stage['id']+'（仅正常体力）',word)
         except TapNotSent as exc:
@@ -470,7 +497,8 @@ class StoryController:
     def clear(self,proof):
         active=self.book.get('active')
         if not active:return
-        record=copy.deepcopy(active);record.update(completed_at=time.time(),proof=proof,evidence=self.r.evidence('story-clear-'+active['stage']))
+        record=copy.deepcopy(active);record.update(completed_at=time.time(),proof=proof)
+        if self.r.persist_progress:record['evidence']=self.r.evidence('story-clear-'+active['stage'])
         self.book['completed'][active['id']]=record
         self.book['stages'].setdefault(active['stage'],record)
         self.book['last_cleared']=active['stage'];self.book['active']=None
@@ -480,6 +508,7 @@ class StoryController:
     def step(self,f,mode):
         page=map_info(f) if mode=='legacy_story_map' else None
         if page and page.get('layout')=='walking_short':return self.walking.map_step(f,page)
+        if page:self.current_map=dict(page,captured_at=f.at)
         if self.walking.enabled and mode in ('support','team'):return self.walking.prep_step(f,mode)
         stage=read_stage(f) if mode in ('support','team') else None
         if page:
@@ -501,6 +530,7 @@ class StoryController:
         if mode in ('lobby','map'):
             if self.goal:return self.wait('圣女3-7等待目标支线','请打开时间之书《圣女追悼文》；不会把主线当成圣女支线。')
             self.context=False;self.book_id=None
+            self.current_map=None
             self.r.s.get('story_progress',{}).pop('current_book',None)
             return None
         if not self.context:return None

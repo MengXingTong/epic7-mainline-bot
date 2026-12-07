@@ -35,3 +35,6 @@ dist/
 .env.*
 *.pem
 *.key
+# Versioned end-user manual and release evidence (no account screenshots).
+!docs/V2_USER_GUIDE.md
+!docs/V2_VALIDATION.md

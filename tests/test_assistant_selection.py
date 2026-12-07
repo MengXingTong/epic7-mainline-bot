@@ -324,10 +324,16 @@ class SelectionWiringTests(unittest.TestCase):
         self.app.instance.set('PC 2')
         self.app.choose_target()
         self.assertEqual(self.app.mode, 'idle')
-        with patch('assistant_app.validate_run'), patch('assistant_portable.save_settings'), patch('assistant_app.atomic_json'):
+        self.app.settings['data_dir']=str(Path(self.temp.name)/'other-client')
+        with patch('assistant_instances.resolve_target_profile') as resolve, \
+             patch('assistant_app.validate_run') as validate,patch('assistant_portable.save_settings'),patch('assistant_app.atomic_json'):
             self.app.start()
+        resolve.assert_not_called();validate.assert_not_called()
         self.app.launch_worker.assert_called_once()
-        self.assertEqual(self.app.launch_worker.call_args.args[0]['target'], pc(2))
+        request=self.app.launch_worker.call_args.args[0]
+        self.assertEqual(request['target'], pc(2))
+        self.assertNotIn('data_dir',request['settings'])
+        self.assertTrue(request['current_screen_mainline'])
         self.assertFalse(list(Path(self.temp.name).rglob('state.json')))
 
     def test_new_singleton_after_original_disappears_requires_reselection(self):

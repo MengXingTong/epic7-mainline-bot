@@ -108,6 +108,7 @@ ARGUMENT_HELP = {
     '--autostart': '检测到唯一客户端后开始任务',
     '--ui-check': '仅检查界面，不启动游戏任务',
     '--ui-exercise': '以只读方式验证界面，不发送游戏输入',
+    '--legacy-tk': '强制使用旧版 Tkinter 界面',
     '--request': '本机私有任务请求文件路径',
     '--discover': '仅检测客户端，读取指定的本机设置文件',
     '--config': '本机配置文件路径',

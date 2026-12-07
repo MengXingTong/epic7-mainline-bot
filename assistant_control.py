@@ -76,12 +76,51 @@ def restore_arena_after_busy_start(home,source_run_id,current_run_id):
 
 
 def reload_original_arena(home,expected_run_id):
-    """Explicit local maintenance, not Start/restart and not a quota retry.
+    return reload_original(home,expected_run_id,'arena')
 
-    Uses the existing stopped-original-run loader. The worker retains the exact
-    request/run/quota and all dispatches; game/profile/target leases are still
-    acquired by run_request. No assistant window or desktop input is involved.
-    """
+
+def reserve_daily_farm_followup(request,root,index):
+    """Append one original farm item when the recorded lobby tap never opened the catalog."""
+    import hashlib,json,time
+    from daily_model import itinerary,profile
+    folder=Path(request['run_dir']);rid=request['run_id'];settings=request['settings']
+    value=settings.get('daily_plan');steps=itinerary('daily',value,preserve_legacy=True)
+    source_path=folder/'plan-state.json';state=read_json(source_path,{})
+    if settings['task']!='daily' or request.get('daily_recheck_only') or request.get('finish_existing_managed') or not 0<=index<min(len(steps),state.get('index',0)) or steps[index].op!='farm':
+        raise ValueError('只补查已经跳过且未入场的原每日副本。')
+    step=steps[index];rows=profile(value)['rows'];row=rows[step.row]
+    def scope(item):return '/'.join(item[k] for k in ('category','kind','level'))
+    if sum(s.op=='farm' and scope(rows[s.row])==scope(row) for s in steps)!=1:
+        raise ValueError('同副本有多个配置项，无法核实唯一来源。')
+    source=[r for r in state['records'] if r.get('item')==step.name]
+    reason='托管入口或调整未响应，跳过而不改走普通战斗'
+    if len(source)!=1 or (source[0].get('action'),source[0].get('reason'),source[0].get('wins'))!=('skip',reason,0):
+        raise ValueError('没有唯一的原副本导航跳过记录。')
+    ledger=root/'daily-ledger'/(hashlib.sha256(scope(row).encode()).hexdigest()+'.json')
+    prior=read_json(ledger,{})
+    if prior and (prior.get('run_id')==rid or prior.get('resolved') is not True):
+        raise ValueError('原范围已有本轮入场或未结算意图；不补查。')
+    log_path=folder/'worker.log';log=log_path.read_bytes();page=[];skipped=False
+    for line in log.decode('utf-8').splitlines():
+        try:event=json.loads(line)
+        except ValueError:continue
+        if not isinstance(event,dict):continue
+        if event.get('kind')=='status' and event.get('run_id')==rid and event.get('scene')==step.name:page.append(event)
+        if event.get('kind')=='log' and event.get('text')==step.name+'：'+reason:skipped=True
+    if (len(page)<2 or not skipped or not 0<=source[0]['at']-page[-1]['updated_at']<=5
+            or any(not event['status'].endswith(('：打开战斗目录','：返回大厅，开始下一项','：等待读到已知页面的返回入口')) for event in page)):
+        raise ValueError('运行记录未证明只到达大厅入口；不补查。')
+    path=folder/'daily-farm-followup.json'
+    if path.exists():raise ValueError('已登记一次副本导航补查。')
+    digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+    atomic_json(path,dict(run_id=rid,original_index=index,source_record=source[0],registered_at=time.time(),
+        source_files={'request':digest(folder/'request.json'),'plan_state':digest(source_path),'worker_log':hashlib.sha256(log).hexdigest(),
+                      'ledger':digest(ledger) if ledger.is_file() else None}))
+    return path
+
+
+def reload_original(home,expected_run_id,task,*,deferred_index=None,recheck_free_summon=False):
+    """Reload a validated checkpoint through the original target and profile leases."""
     import contextlib,hashlib,os,time
     from assistant_instances import NamedLeases
     from assistant_config import load_theater_resume_request,process_is_alive,validate_run
@@ -89,38 +128,51 @@ def reload_original_arena(home,expected_run_id):
     home=Path(home).resolve();marker_path=home/'active-run.json'
     marker=read_json(marker_path,{})
     if marker.get('run_id')!=expected_run_id:raise ValueError('当前任务已变化；不重载旧任务。')
-    api=NamedLeases();lease=api.acquire(r'Local\Epic7Assistant.ArenaReload.'+hashlib.sha256(str(home).casefold().encode()).hexdigest())
+    api=NamedLeases();lease=api.acquire(r'Local\Epic7Assistant.'+task.capitalize()+'Reload.'+hashlib.sha256(str(home).casefold().encode()).hexdigest())
     if lease is None:raise ValueError('已有同run维护重载；不启动第二个执行者。')
     try:
         folder=Path(marker['run_dir']).resolve()
         source=read_json(folder/'request.json',{})
-        if source.get('settings',{}).get('task')!='arena':raise ValueError('此通道仅重载原竞技场run，不改选任务。')
-        request=load_theater_resume_request(expected_run_id,home)
-        root,_=validate_run(request['settings'],request['target'],allow_reconcile=True)
-        files=[folder/name for name in ('request.json','status.json','control.json')]+[root/'arena/state.json']
+        if source.get('settings',{}).get('task')!=task:raise ValueError('此通道只重载指定类型的原任务。')
+        request=load_theater_resume_request(expected_run_id,home,recheck_free_summon=recheck_free_summon)
+        root,_=validate_run(request['settings'],request['target'],allow_reconcile=True,home=home)
+        files=[folder/name for name in ('request.json','status.json','control.json')]
+        if task=='arena':files.append(root/'arena/state.json')
+        else:
+            files.append(folder/'plan-state.json')
+            if request.get('daily_recheck_only'):files.append(folder/'daily-maintenance-request.json')
+            diagnostic=folder/'diagnostic.log'
+            if diagnostic.exists():files.append(diagnostic)
+            followup=folder/'daily-farm-followup.json'
+            if followup.exists():files.append(followup)
         digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
         hashes={str(p):digest(p) for p in files}
         if read_json(marker_path,{})!=marker or process_is_alive(marker.get('worker_pid')):
             raise ValueError('原工作进程/当前任务已变化；不激活维护执行者。')
-        nonce=uuid.uuid4().hex;receipt=folder/('arena-local-reload-'+nonce+'.json')
+        nonce=uuid.uuid4().hex;receipt=folder/(task+'-local-reload-'+nonce+'.json')
         registered=dict(run_id=expected_run_id,run_dir=str(folder),worker_pid=os.getpid())
         report=dict(run_id=expected_run_id,phase='reserved',at=time.time(),source_files=hashes,
             original_marker=marker,active_marker=registered,quota_reset=False,request_replaced=False)
         atomic_json(receipt,report)
         if (read_json(marker_path,{})!=marker or any(digest(Path(p))!=h for p,h in hashes.items())
             or (root/'STOP').exists()):raise ValueError('维护激活前来源/停止状态已变化；没有继续输入。')
+        if deferred_index is not None:
+            followup=reserve_daily_farm_followup(request,root,deferred_index)
+            report['deferred_farm_sha256']=digest(followup);atomic_json(receipt,report)
+        if (read_json(marker_path,{})!=marker or digest(folder/'control.json')!=hashes[str(folder/'control.json')]
+            or (root/'STOP').exists()):raise ValueError('新的任务或控制命令已到达；不接管。')
         # Register before allowing input; Control.check revokes us if this exact
         # marker is later replaced. All ordinary pause/stop commands still apply.
         atomic_json(marker_path,registered)
         if digest(folder/'control.json')!=hashes[str(folder/'control.json')]:
             raise ValueError('新的停止/控制命令已到达；不覆盖。')
         atomic_json(folder/'control.json',dict(run_id=expected_run_id,action='run',command_id=nonce))
-        effective=dict(request,arena_maintenance=dict(active_marker=registered,receipt=str(receipt)))
+        effective={**request,task+'_maintenance':dict(active_marker=registered,receipt=str(receipt))}
         class Tee:
             def __init__(self,output,log):self.output=output;self.log=log
             def write(self,value):self.log.write(value);self.log.flush();return self.output.write(value)
             def flush(self):self.log.flush();self.output.flush()
-        print('按原run加载新代码；保留原次数和全部记录，不新开批次，不操作助手窗口。',flush=True)
+        print('按原任务加载新代码，保留队列和已有回执。',flush=True)
         try:
             with (folder/'worker.log').open('a',encoding='utf-8') as log:
                 with contextlib.redirect_stdout(Tee(sys.stdout,log)):run_request(effective)
@@ -131,7 +183,9 @@ def reload_original_arena(home,expected_run_id):
 
 
 def main():
-    ap=ChineseArgumentParser();ap.add_argument('--instance',type=int);ap.add_argument('action',choices=('stop','pause','resume','restart','status','reload-arena'));ap.add_argument('--task',choices=('mainline','abyss','saint_3_7','dimension','theater','arena'));a=ap.parse_args()
+    ap=ChineseArgumentParser();ap.add_argument('--instance',type=int);ap.add_argument('action',choices=('stop','pause','resume','restart','status','reload-arena','reload-daily'));ap.add_argument('--task',choices=('mainline','abyss','saint_3_7','dimension','theater','arena','daily'));ap.add_argument('--deferred-farm-step',type=int);ap.add_argument('--recheck-free-summon',action='store_true');a=ap.parse_args()
+    if (a.deferred_farm_step is not None or a.recheck_free_summon) and a.action!='reload-daily':ap.error('补查只适用于每日任务原批次重载。')
+    if a.deferred_farm_step is not None and a.recheck_free_summon:ap.error('每次只登记一项原计划补查。')
     from assistant_instances import slot_home,homes,worker_alive
     home=slot_home(HOME,a.instance) if a.instance is not None else HOME
     if a.instance is None and any(worker_alive(path) for number,path in homes(HOME) if number!=1):
@@ -148,9 +202,13 @@ def main():
     if a.action=='reload-arena':
         if a.task not in (None,'arena'):raise ValueError('原run重载不能改选任务。')
         reload_original_arena(home,active['run_id']);return
+    if a.action=='reload-daily':
+        if a.task not in (None,'daily'):raise ValueError('原任务重载不能改选任务。')
+        reload_original(home,active['run_id'],'daily',deferred_index=None if a.deferred_farm_step is None else a.deferred_farm_step-1,
+                        recheck_free_summon=a.recheck_free_summon);return
     if a.action=='restart':
         request=read_json(folder/'request.json',{})
-        if (a.task or request.get('settings',{}).get('task')) in ('penguin','arena'):
+        if (a.task or request.get('settings',{}).get('task')) in ('penguin','arena','daily','farm','secret_shop'):
             raise ValueError('指定数量/次数的任务不能通过维护重启重复旧目标；请在界面确认本次目标后明确开始。')
         atomic_json(home/'gui-command.json',{'command_id':uuid.uuid4().hex,'action':'restart','expected_run_id':active['run_id'],'task':a.task or request.get('settings',{}).get('task','mainline')})
         print('已通过现有界面请求安全重启工作进程；未重置历史或重启游戏。');return

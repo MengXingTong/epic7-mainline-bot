@@ -135,23 +135,23 @@ class TargetSelection:
     def display(self):
         if self.ready:
             return self.labels[self._keys.index(self._binding)]
-        return {'unscanned': '尚未检测客户端', 'empty': '未检测到所选客户端',
-                'multiple': '检测到多个目标，请手动选择', 'lost': '原绑定实例已失效，请重新选择',
-                'failed': '检测失败，请刷新', 'invalid': '实例信息异常，请刷新'}.get(self.phase, '请重新选择实例')
+        return {'unscanned': '等待检测游戏窗口', 'empty': '未检测到运行中的游戏',
+                'multiple': '发现多个窗口，请手动选一个', 'lost': '原绑定实例已关闭，请重选',
+                'failed': '检测失败，请点刷新重试', 'invalid': '窗口信息异常，请点刷新'}.get(self.phase, '请选择游戏实例')
 
     @property
     def message(self):
         if self.phase == 'ready':
-            return '已选择 ' + self.labels[self._keys.index(self._binding)] + '；任务尚未启动，点击开始才会运行。'
+            return '已连接到 ' + self.labels[self._keys.index(self._binding)] + '，随时可以点击开始。'
         if self.phase == 'empty':
-            client = {'auto': '可用客户端', 'pc': '电脑客户端', 'mumu': 'MuMu实例'}[self.client]
-            return '未检测到' + client + '；请确认客户端/实例已启动、PC窗口未最小化，再点击“刷新”。'
+            client = {'auto': '运行中的游戏', 'pc': '电脑客户端', 'mumu': 'MuMu 模拟器'}[self.client]
+            return '未检测到' + client + '。请先打开游戏（电脑端别最小化），再点「刷新」。'
         if self.phase == 'multiple':
-            return f'检测到{len(self.rows)}个目标；请在“绑定实例”下拉框中选择一个，再点开始。多个目标不会自动切换。'
+            return f'检测到{len(self.rows)}个目标，请在顶部「绑定实例」下拉框里手动选一个，不会自动乱切。'
         if self.phase == 'lost':
-            return '原绑定实例已消失或进程身份发生变化；请在“绑定实例”中重新选择，不会自动切换到其他目标。'
+            return '原绑定实例已关闭或身份发生变化，请重新选择游戏窗口（不会自动切到别的窗口）。'
         if self.phase == 'failed':
-            return '客户端检测失败，原候选列表已作废；请点击“刷新”重新检测。' + self.detail
+            return '客户端检测失败，请点「刷新」重试。' + self.detail
         if self.phase == 'invalid':
             return self.detail
-        return '尚未检测客户端；请点击“刷新”，再选择具体实例。'
+        return '尚未检测游戏窗口，请先点「刷新」。'

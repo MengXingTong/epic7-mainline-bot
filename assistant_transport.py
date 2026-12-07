@@ -115,6 +115,14 @@ class UnifiedTransport:
         if self.api:self.api.escape()
         else:self.adb('shell','input','keyevent','4')
 
+    def scroll_daily(self,f,path):
+        """Only the bounded MuMu list gestures from the daily planner."""
+        if self.api or tuple(path) not in ((.86,.60,.28,.60),(.28,.60,.84,.60),(.90,.86,.90,.27),(.11,.84,.11,.24),(.11,.24,.11,.84),(.61,.82,.61,.36),(.52,.81,.52,.34),(.767,.835,.767,.345)):
+            raise PcSafetyError('未许可的列表滚动。')
+        self._fresh(f);self.frame=None
+        w,h=f.image.size;x,y,u,v=path
+        self.adb('shell','input','swipe',round(x*w),round(y*h),round(u*w),round(v*h),450)
+
     def swipe(self,f):
         self._fresh(f);self.frame=None
         w,h=f.image.size

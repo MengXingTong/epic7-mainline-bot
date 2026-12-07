@@ -10,31 +10,31 @@ class Activity:
 
 
 def activity(mode, task="mainline", observe=True, alive=False):
-    task_name = {'mainline':'剧情关卡','saint_3_7':'圣女3-7','dimension':'次元探查（实验性）','theater':'月光剧场（实验性）','penguin':'买企鹅（实验性）','arena':'竞技场 NPC（实验性）'}.get(task,'普通深渊')
+    task_name = {'daily':'每日任务','farm':'刷取副本','secret_shop':'刷商店','mainline':'剧情关卡','saint_3_7':'圣女3-7','dimension':'次元探查（实验性）','theater':'月光剧场（实验性）','penguin':'买企鹅（实验性）','arena':'竞技场 NPC（实验性）'}.get(task,'普通深渊')
     if mode in ("starting", "checking") and alive:
-        return Activity("检查中 · 尚未购买" if task=="penguin" else "检查中 · 尚未进入关卡", "#2465a4", True)
+        return Activity("准备中 · 正在核对页面" if task=="penguin" else "准备中 · 正在核对游戏画面", "#38BDF8", True)
     if mode in ("run", "observe", "waiting_input", "waiting_scene", "waiting_evidence") and not alive:
-        return Activity("已停止 · 工作进程不在运行", "#a63d34")
+        return Activity("已停止 · 后台进程已退出", "#F87171")
     states = {
-        "idle": Activity("未启动 · 当前没有任务在运行", "#65776f"),
-        "recovering": Activity("正在恢复画面 · 暂停输入", "#956116", True),
-        "waiting_input": Activity("等待输入空闲 · 随后自动继续", "#956116", True),
-        "waiting_evidence": Activity("核实结果中 · 证据齐全后自动推进", "#956116", True),
-        "waiting_scene": Activity("等待画面稳定 · 持续观察中", "#956116", True),
-        "attention": Activity("等待处理 · 已暂停操作", "#956116"),
-        "scanning": Activity("检测客户端中 · 尚未启动任务", "#2465a4", True),
-        "starting": Activity("未启动 · 正在准备", "#2465a4"),
-        "checking": Activity("未启动 · 正在检查配置", "#2465a4"),
-        "observe": Activity("正在观察 · 不会点击游戏", "#2465a4", True),
-        "run": Activity(("正在观察 · 不会点击游戏" if observe else "正在推进 · " + task_name), "#2465a4" if observe else "#087b65", True),
-        "pausing": Activity("正在暂停 · 等待工作进程确认", "#956116", True),
-        "paused": Activity("已暂停 · 不发送操作", "#956116"),
-        "stopping": Activity("正在停止 · 等待工作进程退出", "#956116", True),
-        "stopped": Activity("已停止 · 不发送操作", "#65776f"),
-        "done": Activity("已完成 · 本次任务结束", "#087b65"),
-        "blocked": Activity("未运行 · 需要处理下方原因", "#a63d34"),
+        "idle": Activity("未启动 · 等待开始", "#94A3B8"),
+        "recovering": Activity("恢复画面中 · 暂时不操作", "#FBBF24", True),
+        "waiting_input": Activity("你在操作键鼠 · 松开后自动继续", "#FBBF24", True),
+        "waiting_evidence": Activity("确认结算中 · 识别后自动推进", "#FBBF24", True),
+        "waiting_scene": Activity("画面加载中 · 稳定后自动继续", "#FBBF24", True),
+        "attention": Activity("等待处理 · 请先查看下方提示", "#F59E0B"),
+        "scanning": Activity("正在搜索游戏窗口…", "#38BDF8", True),
+        "starting": Activity("未启动 · 正在准备", "#38BDF8"),
+        "checking": Activity("未启动 · 正在检查配置", "#38BDF8"),
+        "observe": Activity("仅观察 · 不会点击游戏", "#38BDF8", True),
+        "run": Activity(("仅观察 · 不会点击游戏" if observe else "正在推进 · " + task_name), "#38BDF8" if observe else "#34D399", True),
+        "pausing": Activity("正在暂停 · 等当前动作收尾", "#FBBF24", True),
+        "paused": Activity("已暂停 · 当前不会操作游戏", "#FBBF24"),
+        "stopping": Activity("正在停止 · 等待安全退出", "#FBBF24", True),
+        "stopped": Activity("已停止 · 不再操作游戏", "#94A3B8"),
+        "done": Activity("已完成 · 本次任务顺利结束", "#34D399"),
+        "blocked": Activity("无法运行 · 请先处理下方提示", "#F87171"),
     }
-    return states.get(mode, Activity("状态未知 · 不代表正在推进", "#a63d34"))
+    return states.get(mode, Activity("状态异常 · 请查看日志", "#F87171"))
 
 
 def scene_caption(values):

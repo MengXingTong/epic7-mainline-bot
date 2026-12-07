@@ -114,7 +114,10 @@ def proven_notice_detours(r,record,tail,*,evidence_root=None):
     def image_proof(observation):
         root=Path(runner.ROOT if evidence_root is None else evidence_root).resolve();path=(root/observation.get('evidence','')).resolve()
         if (root/'evidence').resolve() not in path.parents or not path.is_file():invalid()
-        image=runner.cv2.imread(str(path))
+        try:
+            blob=path.read_bytes()
+            image=runner.cv2.imdecode(runner.np.frombuffer(blob,runner.np.uint8),runner.cv2.IMREAD_COLOR) if blob else None
+        except (OSError,runner.cv2.error):invalid()
         if image is None or image.shape!=(900,1600,3):invalid()
         sha=hashlib.sha256(image.tobytes()).hexdigest()
         if observation.get('image_sha256') not in (None,sha):invalid()

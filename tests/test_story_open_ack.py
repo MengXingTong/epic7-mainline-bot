@@ -13,7 +13,7 @@ from task_blockers import TaskAttention
 
 class StoryOpenAckTests(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
+        self.temp=tempfile.TemporaryDirectory(prefix='剧情 证据-');self.root=Path(self.temp.name)
         self.root_patch=patch.object(runner,'ROOT',self.root);self.root_patch.start()
         (self.root/'evidence').mkdir();(self.root/'evidence'/'original.png').write_bytes(b'original synthetic evidence')
         self.r=fake_runner(frame());self.r.run_id='original-run';self.r.pc=None
@@ -172,7 +172,8 @@ class StoryOpenAckTests(unittest.TestCase):
         path.write_bytes(original)
         # Legacy disappearance receipts still require genuine modal absence.
         notice.pop('disappearance_observations');path=self.root/notice['disappearance_evidence']
-        image=runner.cv2.imread(str(path));image[254:256,:]=180;image[644:646,:]=180
+        image=runner.cv2.imdecode(runner.np.frombuffer(path.read_bytes(),runner.np.uint8),runner.cv2.IMREAD_COLOR)
+        image[254:256,:]=180;image[644:646,:]=180
         path.write_bytes(runner.cv2.imencode('.png',image)[1].tobytes())
         with self.assertRaises(ValueError):ack.trace_source(self.r,self.record)
         self.assertEqual(self.record['messages'],[]);self.unchanged()

@@ -1,6 +1,10 @@
 # 第七史诗 · 统一推进助手
 
-当前预览分享版：**v1.4.17-preview**。MuMu按当前实际应用包名发现渠道服，移除默认单包名、重复安装查询和管理器状态门槛；收录同布局行走地图推进、地区身份、过期观察恢复及独立留证修复。更新前停止并退出旧助手，保留并关联原账号进度；渠道服尚未实机验收，PC仍实验性。分享说明见 `docs/SHARE_README.md`，本版范围见 `docs/RELEASE_VALIDATION_2026-11-11.md`。
+> **⚠️ 已弃坑，停更（Discontinued / Archived）**
+>
+> 本项目已弃坑，自 **2026-12-08（v3.0.0 最终归档版）** 起永久停止更新与维护，不再适配后续游戏版本变更，也不再处理 Issue 或 PR。现有源码与打包版仅供归档参考，请自行评估风险。
+
+当前版本为 **3.0.0**（最终版，已停更）。Windows x64 请下载 Release 中的离线包并双击 **Epic7-Assistant-3.0.0.exe**。[3.0.0 使用指南](docs/V2_USER_GUIDE.md)
 
 
 ## Steam 客户端（v1.4.16，实验性）
@@ -151,18 +155,18 @@ v1.4.8预览包包含这些修复。当前已打开的助手和工作进程须�
 v1.4.9预览包包含此开发中模式，但不是“全关卡通关”分享包；旧版本不会自动获得新增模式。
 实机范围与后续验收清单见 `docs/DIMENSION_VALIDATION_2026-11-03.md`。
 
-## 当前预览发布
+## 最终发布（v3.0.0，已停更）
 
-**v1.4.17-preview** · Windows x64 离线预览版，PC剧场与次元探查仍为实验性。
+**v3.0.0** · Windows x64 单 EXE 离线封装最终归档版（本项目已弃坑停更，后续不再更新；PC 模式、月光剧场与次元探查仍为实验性）。
 
-- [Release说明](https://github.com/MengXingTong/epic7-mainline-bot/releases/tag/v1.4.17-preview)
-- [完整离线包](https://github.com/MengXingTong/epic7-mainline-bot/releases/download/v1.4.17-preview/Epic7-Assistant-1.4.17-preview.zip)
-- [旧版覆盖更新包](https://github.com/MengXingTong/epic7-mainline-bot/releases/download/v1.4.17-preview/Epic7-Assistant-update-1.4.17-preview.zip)
-- [SHA-256校验](https://github.com/MengXingTong/epic7-mainline-bot/releases/download/v1.4.17-preview/SHA256SUMS.txt)
+- [Release 说明](https://github.com/MengXingTong/epic7-mainline-bot/releases/tag/v3.0.0)
+- [离线分享包 ZIP](https://github.com/MengXingTong/epic7-mainline-bot/releases/download/v3.0.0/Epic7-Assistant-3.0.0-Share.zip)
+- [单文件 EXE](https://github.com/MengXingTong/epic7-mainline-bot/releases/download/v3.0.0/Epic7-Assistant-3.0.0.exe)
+- [SHA-256 校验](https://github.com/MengXingTong/epic7-mainline-bot/releases/download/v3.0.0/SHA256SUMS.txt)
 
-已有旧版请先停止任务并正常关闭助手，再将更新包覆盖原软件目录；不要删除.local、state.json、evidence或对应原进度。补丁不含运行库，不能单独使用。完整包升级同样须关联原记录，不能以空历史重打旧关。
+Windows 64 位请解压到非 C 盘后双击 `Epic7-Assistant-3.0.0.exe`，首次启动会在同级校验并解压离线运行库。已有 2.x 的使用者请先停止任务并退出旧助手，再将新版 EXE 放入原目录以沿用 `Epic7-Data`；不要删除 `.local`、`state.json`、`evidence` 或原进度目录。
 
-本版使用独立版本和附件，不覆盖旧发布；下载后请核对随附 SHA-256。运行库仅随完整附件分发，不进入Git源码；不上传私人状态、截图/OCR、日志、配置、凭据或人工单次许可。
+本版为最终归档发布，不覆盖旧标签或旧发布；下载后请核对随附 SHA-256。运行库仅随发布附件分发，不进入 Git 源码；不上传私人状态、截图/OCR、日志、配置、凭据或人工单次许可。
 
 ## 日常入口
 
@@ -265,3 +269,13 @@ py -3.12 -B -X utf8 run_offline_tests.py -v
 ### 切换客户端与原进度关联
 
 同一助手编号切换客户端时，按所选客户端已登记的唯一原进度路由；上一个客户端的缓存目录不是新关联。原 managed/imported 目录、其他客户端的关联和所有历史均保留，不合并或新建空记录。若确有同一目标对应多份原记录、原记录缺失、明确导入不一致或缓存来源不明，仍停止而不自动选择。路由独立留存审计；不通过账号识别或章节进度猜测对应关系。
+
+### 副本执行方式：只用官方托管
+
+「刷取副本」和「每日任务」的副本行先识别目标与难度，再打开游戏自带的「托管战斗」。官方要求该难度至少留下 1 次通关记录；“无记录”会明确跳过。无法读清按钮、阶段、次数或费用时按未核实跳过，不会把它误报成未首通。不会走普通战斗、场内 AUTO、右下角「快速战斗」，不会购买快速次数。竞技场 NPC 保留原规则。
+
+数量必须与官方报价的预计场次精确对应，且与行动力及生命之叶报价一致。某些关以预算档位调整，例如双足飞龙地狱级 1 档约 4 场，3 场不能在该档精确配置，不往上凑。行动力优先；仅在勾选、确实短缺且报价可核实的情况下使用生命之叶。未核实的光谱核心托管费用流程会跳过，不进行任何兑换。预估单场耗时和实际进度使用游戏自身显示；未结算不计成功，也不再额外提交。
+
+### 任务用时和每日估时
+
+选择「每日任务」即可看到当前队列的预计用时；改次数、副本、难度或可选任务会重算。没有历史不显示猜测；覆盖不全只显示已知部分。按同一副本与难度最近最多 15 条完成记录的每次用时中位数计算，其余步骤按项目匹配。活动等只有检查耗时时单独注明，不当作成功领取。跳过、失败、中止和未战斗的 NPC 不提供完成样本。运行监控中的「查看任务用时记录」显示任务、子步骤、结果、有效用时与总经过时间；人工暂停不计入估时。记录只保存在当前助手的数据目录，关闭后仍可使用。

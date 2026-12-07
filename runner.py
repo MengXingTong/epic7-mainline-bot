@@ -295,6 +295,8 @@ def classify(f):
     return 'unknown'
 
 class Runner:
+    persist_progress=True
+
     def __init__(self,observe=False):
         self.cfg=json.loads(config_path().read_text(encoding='utf-8-sig'))
         if self.cfg.get('backend','mumu_adb') not in ('mumu_adb','stove_pc'):
@@ -302,11 +304,14 @@ class Runner:
         self.pc=None
         if self.cfg.get('backend')=='stove_pc':
             from pc_backend import PcBackend
-            if not (ROOT/'state.json').is_file():
+            if self.persist_progress and not (ROOT/'state.json').is_file():
                 raise RuntimeError('桌面端需要明确选择已有进度记录；不会创建空历史。')
             self.pc=PcBackend(self.cfg['pc'],ROOT/'STOP')
             if not observe:self.pc.authorize(self.cfg.get('pc_preflight',{}))
-        self.s=json.loads((ROOT/'state.json').read_text(encoding='utf8')) if (ROOT/'state.json').exists() else {'schema':1,'started_at':now(),'completed':{},'attempted':{},'active':None,'victories':0}
+        state_path=ROOT/'state.json'
+        self.s={'schema':1,'started_at':now(),'completed':{},'attempted':{},'active':None,'victories':0}
+        if self.persist_progress and state_path.is_file():
+            self.s=json.loads(state_path.read_text(encoding='utf8'))
         if self.pc and not observe:
             binding=self.s.get('pc_profile_binding') or {}
             if any(str(binding.get(k,''))!=str(self.cfg['pc'].get(k,'')) for k in ('server','account_id')):
@@ -377,6 +382,9 @@ class Runner:
         return f
     def save(self):
         self.s['updated_at']=now(); self.s['worker_pid']=os.getpid()
+        if not self.persist_progress:
+            self._saved_observation=self._observation_signature()
+            return
         self.s['manual_clears']=sum(1 for item in self.s.get('completed',{}).values() if item.get('manual_completed'))
         self.s['script_victories']=self.s.get('victories',0)-self.s['manual_clears']
         atomic_json(ROOT/'state.json',self.s,compact=True)
@@ -553,7 +561,8 @@ class Runner:
         if self.s.get('terminal') or self.s.get('active') or self.s.get('attention'):
             self.s.setdefault('resume_audit',[]).append(dict(at=now(),policy='current_screen',previous=copy.deepcopy(self.s if 'resume_audit' not in self.s else {k:v for k,v in self.s.items() if k!='resume_audit'})))
         self.archive_unresolved_active('新任务从当前画面继续，旧入场不再用于推断本次结算')
-        self.s.update(terminal=False,status='从当前画面继续',reason='不回查旧关，不自动重试；原始记录完整留档')
+        reason='按当前画面核实通关及下一关解锁。' if not self.persist_progress else '不回查旧关，不自动重试；原始记录完整留档'
+        self.s.update(terminal=False,status='从当前画面继续',reason=reason)
         self.s.pop('attention',None);self.save()
         self.current_screen_start=True
     def archive_unresolved_active(self,why):
@@ -595,9 +604,11 @@ class Runner:
         if not a: return
         key=a['key']
         if key not in self.s['completed']:
-            self.s['completed'][key]={**a,'completed_at':now(),'proof':proof,'evidence':self.evidence('clear-'+key)}
+            result={**a,'completed_at':now(),'proof':proof}
+            if self.persist_progress:result['evidence']=self.evidence('clear-'+key)
+            self.s['completed'][key]=result
             self.s['victories']=len(self.s['completed'])
-            event('completed',stage=key,proof=proof)
+            if self.persist_progress:event('completed',stage=key,proof=proof)
         self.s['last_stage']=key; self.s['last_cleared']=a; self.s['active']=None; self.save()
     def map_ticket(self,f):
         e=mainline_episode(f); chapter_fields,c=chapter_header(f)
@@ -805,7 +816,7 @@ class Runner:
             if proof=='当前通关标记不一致':return self.attention('stage_rating','当前关通关标记不一致','已读到的星级和通关勾互相矛盾，未将此关判为完成；刷新当前关后继续。')
             if proof in CLEAR_PROOFS:
                 nextrow=next((r for r in rows if r['stage']==d['stage']+1),None)
-                if nextrow and is_unlocked(nextrow) and not is_cleared(nextrow):
+                if nextrow and is_unlocked(nextrow) and (not self.persist_progress or not is_cleared(nextrow)):
                     self.ticket=None; self.action('避开已通关关卡，选择下一关',xy=(nextrow['x'],nextrow['y'])); return True,3
                 if nextrow and not is_unlocked(nextrow):return self.observe_progress_evidence('next_locked',dict(code='next_locked',reason='当前关已完成，下一关仍锁定；继续读取实际解锁状态，不判失败。'))
                 chapter_control=chapter_navigation_control(f,d,rows)

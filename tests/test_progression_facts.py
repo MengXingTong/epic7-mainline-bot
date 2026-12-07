@@ -1,5 +1,5 @@
 """Game facts are authoritative; sending/timeout/page changes are not outcomes."""
-import copy,time,unittest
+import copy,tempfile,time,unittest
 from pathlib import Path
 from unittest.mock import Mock,patch
 import runner
@@ -8,6 +8,33 @@ from test_map_layout import map_frame,fake_runner
 from test_story_skip_guard import frame
 
 class MapFactTests(unittest.TestCase):
+    def test_screen_mainline_ignores_disk_and_keeps_new_completion_in_memory(self):
+        class ScreenRunner(runner.Runner):
+            persist_progress=False
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);state=root/'state.json'
+            state.write_text('{"completed":{"old":{}}}',encoding='utf8')
+            config=root/'config.json';config.write_text('{}',encoding='utf8')
+            saved=state.read_bytes()
+            with patch.object(runner,'ROOT',root),patch.object(runner,'config_path',return_value=config), \
+                 patch.object(runner,'RapidOCR'),patch.object(runner,'event') as event:
+                r=ScreenRunner(observe=True)
+                self.assertEqual(r.s['completed'],{})
+                r.s['active']={'key':'current'}
+                r.completed('当前地图通关勾')
+                self.assertIn('current',r.s['completed'])
+                event.assert_not_called()
+            self.assertEqual(state.read_bytes(),saved)
+            self.assertFalse((root/'STATUS.md').exists())
+
+    def test_screen_mainline_navigates_past_adjacent_cleared_node_without_entering(self):
+        f,r,e,d,rows=self.fixture();r.persist_progress=False
+        rows[1].update(locked=False,lock_score=.1,completion='cleared')
+        r.map_ticket=Mock(return_value=(d,rows,'已通关关卡星级'))
+        self.assertTrue(self.step(r)[0])
+        self.assertEqual(r.action.call_args.args[0],'避开已通关关卡，选择下一关')
+        self.assertEqual(r.s['attempted'],{})
+
     def fixture(self):
         f=map_frame();r=fake_runner(f);selected,rows,_=r.map_ticket(f)
         entry=dict(selected,start_epoch=time.time()-9999,cost=8)

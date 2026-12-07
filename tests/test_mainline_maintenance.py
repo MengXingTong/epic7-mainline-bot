@@ -74,7 +74,7 @@ class MainlineMaintenanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp,patch('mainline_maintenance.process_is_alive',return_value=False):
             root=Path(tmp);request,state=self.setup_source(root);before=copy.deepcopy(state)
             self.assertEqual(validate_maintenance(request,root,state)['nonce'],'one-use');self.assertEqual(state,before)
-    def test_pc_same_run_loader_preserves_source_and_uses_separate_request(self):
+    def test_pc_closed_mainline_does_not_reload_and_preserves_source(self):
         from assistant_config import load_theater_resume_request
         with tempfile.TemporaryDirectory() as tmp,patch('mainline_maintenance.process_is_alive',return_value=False),patch('assistant_config.process_is_alive',return_value=False):
             home=Path(tmp);run='a'*32;folder=home/'runs'/run;folder.mkdir(parents=True)
@@ -86,7 +86,8 @@ class MainlineMaintenanceTests(unittest.TestCase):
             proof=dict(run_id=run,nonce='new-maintenance',previous_worker_pid=999,user_authorization='explicit repair',original_request_sha256=digest(folder/'request.json'),state_sha256=digest(profile/'state.json'),stopped_status_sha256=digest(folder/'status.json'))
             maintenance=dict(original,mainline_maintenance=proof);atomic_json(folder/'mainline-maintenance-request.json',maintenance)
             before={p:p.read_bytes() for p in home.rglob('*.json')}
-            self.assertEqual(load_theater_resume_request(run,home),maintenance)
+            with self.assertRaisesRegex(ValueError,'主线任务随助手关闭结束'):
+                load_theater_resume_request(run,home)
             self.assertEqual(before,{p:p.read_bytes() for p in home.rglob('*.json')})
             atomic_json(folder/'control.json',dict(run_id=run,action='run',command_id=proof['nonce']))
             state=json.loads((profile/'state.json').read_text())
@@ -116,7 +117,7 @@ class MainlineMaintenanceTests(unittest.TestCase):
             self.assertEqual(state,protected)
             for path,data in before.items():
                 if path.name!='control.json':self.assertEqual(path.read_bytes(),data)
-    def test_routed_loader_does_not_open_the_other_clients_cached_profile(self):
+    def test_closed_mainline_loader_keeps_previous_profile_routing_files(self):
         from assistant_config import load_theater_resume_request
         with tempfile.TemporaryDirectory() as tmp,patch('mainline_maintenance.process_is_alive',return_value=False),patch('assistant_config.process_is_alive',return_value=False):
             home=Path(tmp).resolve();run='b'*32;folder=home/'runs'/run;folder.mkdir(parents=True)
@@ -133,7 +134,8 @@ class MainlineMaintenanceTests(unittest.TestCase):
                 stopped_status_sha256=digest(folder/'status.json'),profile_resolution_sha256=digest(folder/'profile-resolution.json'))
             atomic_json(folder/'mainline-maintenance-request.json',request)
             before={p:p.read_bytes() for p in home.rglob('*.json')}
-            self.assertEqual(load_theater_resume_request(run,home),request)
+            with self.assertRaisesRegex(ValueError,'主线任务随助手关闭结束'):
+                load_theater_resume_request(run,home)
             self.assertEqual(before,{p:p.read_bytes() for p in home.rglob('*.json')})
             self.assertFalse(Path(original['settings']['data_dir']).exists())
 

@@ -5,10 +5,54 @@ Short map numbers are scoped to the observed region, not guessed Episodes.
 """
 from __future__ import annotations
 import copy,hashlib,re,time,uuid
+from functools import lru_cache
 import cv2,numpy as np
 
 _TITLE_PATTERN=r'[\u4e00-\u9fffA-Za-z0-9·（）()：:、\-\s]{2,60}'
 _TITLE_RECT=(80,16,500,70)
+
+
+@lru_cache(maxsize=1)
+def _node_templates():
+    stars=[]
+    for width,height in ((13,19),(16,23),(18,25)):
+        dx,dy=width//3,height//3
+        star=np.zeros((2*height+1,2*width+1),np.uint8)
+        cv2.fillPoly(star,[np.array([(width,0),(width+dx,height-dy),(2*width,height),
+            (width+dx,height+dy),(width,2*height),(width-dx,height+dy),(0,height),(width-dx,height-dy)])],1)
+        light=star.copy();light[height-2:]=0
+        gold=star.copy();gold[:height+3]=0
+        outside=1-star;outside[:height+3]=0
+        stars.append((width,height,light,gold,outside))
+    swords=np.zeros((15,23),np.uint8)
+    cv2.line(swords,(2,2),(20,12),1,2);cv2.line(swords,(20,2),(2,12),1,2)
+    return stars,swords
+
+
+def walking_node_completion(hsv,x,y):
+    """Read the local earned diamond or the native purple unplayed battle plate."""
+    if not (35<=x<hsv.shape[1]-35 and 80<=y<hsv.shape[0]):return 'unconfirmed'
+    stars,swords=_node_templates()
+    hue,sat,val=hsv[y-68:y-5,x-35:x+36].transpose(2,0,1)
+    light=np.uint8((val>=191)&(((hue>=11)&(hue<=39)&(sat<146))|((val>=225)&(sat<68))))
+    gold=np.uint8((val>=155)&(hue>=8)&(hue<=31)&(sat>=115))
+    earned=False
+    for width,height,top,bottom,outside in stars:
+        positions=np.s_[25-height:38-height,30-width:41-width]
+        upper=cv2.matchTemplate(light,top,cv2.TM_CCORR)[positions]/top.sum()
+        lower=cv2.matchTemplate(gold,bottom,cv2.TM_CCORR)[positions]/bottom.sum()
+        spill=cv2.matchTemplate(gold,outside,cv2.TM_CCORR)[positions]/outside.sum()
+        if np.any((upper>=.72)&(lower>=.68)&(spill<=.30)):
+            earned=True
+            break
+    hue,sat,val=hsv[y-80:y-49,x-20:x+21].transpose(2,0,1)
+    purple=(hue>=120)&(hue<=157)&(sat>=85)&(val>=115)
+    white=np.uint8((val>=216)&(sat<=75))
+    unplayed=(purple.mean()>=.52 and cv2.matchTemplate(white,swords,cv2.TM_CCORR_NORMED)[2:11,5:15].max()>=.63)
+    if earned and unplayed:return 'conflict'
+    if earned:return 'cleared'
+    if unplayed:return 'uncleared'
+    return 'unconfirmed'
 
 
 def _map_anchors(f):
@@ -116,6 +160,7 @@ def walking_map_info(f):
             score=float(cv2.matchTemplate(cv2.cvtColor(tile,cv2.COLOR_BGR2GRAY),template,cv2.TM_CCOEFF_NORMED).max())
         row['lock_score']=score
         if score>=.88:row.update(locked=True,navigation_visible=False,lock_observation='current_closed_padlock')
+        else:row['completion']=walking_node_completion(hsv,x,y)
     ranked=sorted(rows,key=lambda r:r['marker_score'],reverse=True)
     pin=ranked[0] if ranked[0]['marker_score']>=80 and (len(ranked)==1 or ranked[0]['marker_score']>ranked[1]['marker_score']*2+20) else None
     return dict(layout='walking_short',rows=rows,selected=pin,region=titles[0]['text'].strip(),
@@ -181,13 +226,14 @@ class WalkingMapAdapter:
         return None
     def desired(self):
         if not self.enabled:return None
-        last=self.story.book.get('last_cleared');binding=self.data['bindings'].get(last)
+        last=self.story.book.get('last_cleared')
+        binding=self.data.get('observed_clear') or self.data['bindings'].get(last)
         if not binding or binding['region']!=self.story.book.get('region'):return None
         return node_key(binding['region'],binding['number']+1)
     def snapshot(self,page):
         from story_open_ack import binding
         return dict(run_id=getattr(self.r,'run_id',None),region=page['region'],
-                    rows=[dict(number=r['number'],name=r['name'],locked=r['locked']) for r in page['rows']],
+                    rows=[dict(number=r['number'],name=r['name'],locked=r['locked'],completion=r['completion']) for r in page['rows']],
                     raw_size=list(self.r.frame.raw_size),binding=binding(self.r),captured_at=self.r.frame.at,
                     pixels_sha256=hashlib.sha256(self.r.frame.image.tobytes()).hexdigest(),
                     evidence=self.r.evidence('walking-map-source'))
@@ -227,10 +273,16 @@ class WalkingMapAdapter:
         if attached is not None:return attached
         active=self.story.book.get('active')
         if active:return self.observe('entry_response','原行走关卡已有入场，等待当前真实战斗/独立结算或通关事实；不因回到地图而再次入场。')
-        last=self.data['bindings'].get(self.story.book.get('last_cleared'))
+        last=self.data.get('observed_clear') or self.data['bindings'].get(self.story.book.get('last_cleared'))
         desired=None
         if last and last['region']==page['region']:
             desired=next((r for r in page['rows'] if r['number']==last['number']+1),None)
+            if not self.r.persist_progress:
+                by_number={r['number']:r for r in page['rows']}
+                while desired and desired['completion']=='cleared':
+                    last=dict(region=page['region'],number=desired['number'])
+                    self.data['observed_clear']=last
+                    desired=by_number.get(desired['number']+1)
             if desired and desired['locked'] is True:
                 return self.observe('node_unlock','下一地图节点尚无可核实的原生解锁外观；持续观察，不猜锁、不把颜色当通关。')
             if desired is None:
@@ -282,6 +334,7 @@ class WalkingMapAdapter:
         if len(records)!=1 or records[0]['status']!='sent':return None,'navigation_unknown'
         if records[0].get('source')!={key:value for key,value in source.items() if key!='navigation_id'}:return None,'map_source_changed'
         if f.at<source['captured_at']:return None,'preparation_frame'
+        if not self.r.persist_progress and f.at-source['captured_at']>120:return None,'missing_map'
         # An explicit region field plus a unique exact stage title binds the
         # current prep to the observed map, not to a quest-pointer assumption.
         regions=[w for w in f.words if 1100<=w['x']<=1500 and 80<=w['y']<=140
@@ -301,7 +354,7 @@ class WalkingMapAdapter:
         raw_id=(match[1]+'-' if match[1] else '')+str(number)
         identity=node_key(source['region'],number)
         return dict(id=identity,number=number,name=name,region=source['region'],word=word,raw_id=raw_id,
-                    map_binding=copy.deepcopy(source)),None
+                    map_binding=copy.deepcopy(source),completion=rows[0].get('completion')),None
     def prep_page_verified(self,f,mode):
         from runner import classify
         from story_core import team_entry_control
@@ -340,6 +393,14 @@ class WalkingMapAdapter:
         self.data['bindings'].setdefault(key,dict(region=stage['region'],number=stage['number'],name=stage['name'],raw_id=stage['raw_id'],source=copy.deepcopy(stage['map_binding'])))
         nav=next(v for v in self.data['navigation'] if v['id']==stage['map_binding']['navigation_id'])
         if not nav.get('accepted_at'):nav.update(accepted_at=time.time(),accepted_evidence=self.r.evidence('walking-preparation-observed'));self.r.save()
+        if not self.r.persist_progress:
+            result=self.story.current_stage_completion(f,stage['completion'])
+            if result=='cleared':
+                self.data['observed_clear']=dict(region=stage['region'],number=stage['number'])
+                self.data.pop('selection',None)
+                return self.navigate('当前画面已显示通关，返回地图选下一关','back:current-clear:'+key,back=True)
+            if result!='uncleared':
+                return self.observe('current_node_completion','当前关卡的通关标记尚未可靠识别，继续读取画面。')
         if stage['id'] in self.story.book.get('stages',{}):
             return self.navigate('已通关行走节点返回地图','back:completed:'+key,back=True)
         if mode=='support':
@@ -348,4 +409,5 @@ class WalkingMapAdapter:
         active=self.story.book.get('active')
         if active:return self.observe('entry_response','原关卡已有单次入场意图；等待游戏响应，绝不重发耗资源入场。')
         result=self.story.enter(f,stage,team_entry_control(f).get('target'))
+        if self.story.book.get('active'):self.data.pop('observed_clear',None)
         self.data.pop('selection',None);self.r.save();return result

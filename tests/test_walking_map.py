@@ -8,7 +8,7 @@ from unittest.mock import Mock,patch
 
 import runner
 from story_core import StoryController,walking_map_info,team_entry_control,SAINT_BOOK
-from walking_map import node_key
+from walking_map import node_key,walking_node_completion
 from task_blockers import TaskAttention
 from pc_backend import FrameExpired,NavigationFrameExpired,PcSafetyError,InputDeliveryError
 from test_unknown_scene_diagnostics import OVERVIEW,overview
@@ -39,6 +39,39 @@ def prep(region='示例地区',number=1,name='银杉森林',full=True,cost='8/10
 
 
 class WalkingMapTests(unittest.TestCase):
+    def test_node_completion_requires_local_shape_in_addition_to_colour(self):
+        import numpy as np
+        cv2=runner.cv2
+        hsv=np.zeros((900,1600,3),np.uint8)
+        x,y=321,523
+        cv2.ellipse(hsv,(x,y-65),(23,14),0,0,360,(135,148,220),-1)
+        self.assertEqual(walking_node_completion(hsv,x,y),'unconfirmed')
+        cv2.line(hsv,(x-9,y-71),(x+9,y-61),(0,0,255),2)
+        cv2.line(hsv,(x+9,y-71),(x-9,y-61),(0,0,255),2)
+        self.assertEqual(walking_node_completion(hsv,x,y),'uncleared')
+        hsv[:]=0
+        diamond=np.array([(x,y-59),(x+5,y-44),(x+16,y-36),(x+5,y-29),
+                          (x,y-13),(x-5,y-29),(x-16,y-36),(x-5,y-44)])
+        cv2.fillPoly(hsv,[diamond],(19,190,235))
+        hsv[:y-36,:,1]=68
+        self.assertEqual(walking_node_completion(hsv,x,y),'cleared')
+
+    def test_screen_mainline_returns_from_cleared_node_and_waits_for_unknown(self):
+        for completion in ('cleared','unconfirmed'):
+            r,s=self.opened();r.persist_progress=False;r.back=Mock()
+            source=s.walking.data['preparation_source']
+            nav=s.walking.data['navigation'][-1]
+            source['rows'][0]['completion']=completion
+            nav['source']['rows'][0]['completion']=completion
+            clicks=r.action.call_count
+            self.enter(r,s)
+            self.assertEqual(r.action.call_count,clicks)
+            self.assertEqual(s.book['completed'],{})
+            if completion=='cleared':
+                r.back.assert_called_once()
+                self.assertEqual(s.walking.desired(),node_key('示例地区',2))
+            else:r.back.assert_not_called()
+
     def make(self,f=None):
         r=fake_runner(f or map_frame());r.run_id='same-run';r.pc=None;r.adb=Mock();r.drag=Mock();r.cfg.update(serial='synthetic-instance',package='synthetic-game')
         r.s.update(last_cleared={'key':'original-clear'},entry_dispatches={'original':[{'status':'sent'}]},

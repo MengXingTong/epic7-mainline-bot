@@ -5,6 +5,7 @@ from pathlib import Path
 import hashlib,importlib.metadata,json,shutil,sys,zipfile
 ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT))
+from assistant_config import APP_VERSION as VERSION
 from ui_text import ChineseArgumentParser
 SOURCES=('dimension_vision.py','dimension_ocr.py','dimension_routes.py','dimension_route_vision.py','dimension_core.py','dimension_journal.py','dimension_worker.py','ui_text.py','assistant_app.py','assistant_config.py','assistant_status.py','assistant_portable.py','assistant_control.py','assistant_worker.py','assistant_transport.py','task_blockers.py','task_overlays.py','task_timing.py','mainline_map.py','story_core.py','windows_elevation.py','abyss_core.py','abyss_templates.py','pc_backend.py','pc_message_backend.py','pc_message_probe.py','pc_quickstart.py','pc_startup.py','pc_profile.py','mainline_reconcile.py','runner.py','runtime_paths.py','state_tools.py','launcher.py','supervisor.py','portable_entry.py','portable_selfcheck.py','Assistant.cmd','requirements.txt','CHANGELOG.md')
 SOURCES+=('walking_map.py','client_viewport.py','entry_journal.py','story_open_ack.py','free_notices.py','Start.cmd','PCStart.cmd')
@@ -17,8 +18,11 @@ SOURCES+=('theater_core.py','theater_vision.py','theater_journal.py','theater_wo
 SOURCES+=('tutorial_core.py','tutorial_ocr.py','mainline_maintenance.py','story_reopen.py','free_story_handoff.py','mainline_story_results.py')
 SOURCES+=('tutorial_entry_handoff.py','tutorial_control_templates.py','tutorial_navigation.py','tutorial_team_dialog.py','tutorial_battle_confirmation.py')
 SOURCES+=('theater_directory.py','theater_ticket_ocr.py','theater_pending_confirmation.py')
-VERSION='1.4.17-preview'
-RELEASE_DATE='2026-11-11'
+SOURCES+=('assistant_workspace.py','daily_model.py','daily_ui.py','daily_worker.py','daily_vision.py','daily_farm.py','daily_shop.py','daily_refill.py','daily_extra.py','daily_receipts.py','daily_events.py','daily_event_navigation.py','daily_support.py','daily_guild.py','daily_sanctuary.py','daily_urgent.py','daily_managed.py','task_history.py')
+SOURCES+=('daily_aux.py','daily_energy.py','daily_prechecks.py','secret_shop.py')
+SOURCES+=('assistant_controller.py','assistant_web_assets.py','assistant_web_ui.py','assistant_web_shell.py')
+DAILY_ICONS=('mail_lobby','secret_gold','secret_gem','back','battle_label','conquest','core','energy','energy_header','flag_big','friend_big','friendship','guide_lobby','leaf_big','leaf','price_30','leaf_cost_one','leaf_value_80','quick_toggle','ras_lobby','ras_card','support_pet','ticket_header','managed_clock','managed_clock_active','managed_clock_core','arena_mystic_reward','friend_offer_five','managed_plus','managed_minus','managed_energy','managed_leaf','guild_menu')
+RELEASE_DATE='2026-12-08'
 
 
 def copy_tree(source,target):
@@ -45,6 +49,10 @@ def build(args):
     for file in SOURCES:
         copy_source_file(ROOT/file,out/file)
     (out/'assets').mkdir();shutil.copy2(ROOT/'assets'/'lock.png',out/'assets'/'lock.png')
+    shutil.copy2(ROOT/'assets'/'console.ico',out/'assets'/'console.ico')
+    daily=out/'assets'/'daily';daily.mkdir()
+    for icon in DAILY_ICONS:
+        copy_source_file(ROOT/'assets'/'daily'/(icon+'.png'),daily/(icon+'.png'))
     (out/'assets'/'theater').mkdir()
     for name in ('story.png','battle.png'):
         shutil.copy2(ROOT/'assets'/'theater'/name,out/'assets'/'theater'/name)
@@ -123,7 +131,7 @@ def build_update(package):
     names=set(SOURCES)|{'portable.json','BUILD_INFO.json','README_zh-CN.md','VALIDATION.md','STALL_VALIDATION.md','DIMENSION_VALIDATION.md','THIRD_PARTY_NOTICES.txt','SHA256SUMS.json','SelfCheck.cmd','启动助手.cmd'}
     names.update(('THEATER_VALIDATION.md','MAINLINE_VALIDATION.md','STEAM_VALIDATION.md','WALKING_MAP_VALIDATION.md'))
     names|={p.relative_to(package).as_posix() for p in (package/'assets').rglob('*') if p.is_file()}
-    instructions=f"""第七史诗统一助手 {VERSION} 覆盖更新补丁（需要 v1.1 / v1.2 / v1.3 / v1.4 / v1.4.1 / v1.4.2 / v1.4.3 / v1.4.4 / v1.4.5 / v1.4.6 / v1.4.7 / v1.4.8 / v1.4.9 / v1.4.10 / v1.4.11 / v1.4.13 / v1.4.14 / v1.4.15 / v1.4.16 完整离线包）
+    instructions=f"""第七史诗统一助手 v{VERSION} 覆盖更新补丁（需要 v1.1 / v1.2 / v1.3 / v1.4 / v1.4.1 / v1.4.2 / v1.4.3 / v1.4.4 / v1.4.5 / v1.4.6 / v1.4.7 / v1.4.8 / v1.4.9 / v1.4.10 / v1.4.11 / v1.4.13 / v1.4.14 / v1.4.15 / v1.4.16 完整离线包）
 
 1. 先停止任务并关闭助手；不用关闭游戏。
 2. 将本 ZIP 内全部文件解压/复制到原软件目录，确认覆盖同名程序文件。

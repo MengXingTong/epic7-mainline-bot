@@ -4,9 +4,38 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock,patch
 from PIL import Image
-from assistant_worker import prepare_selected_profile
+from assistant_config import atomic_json,load_settings,read_json
+from assistant_worker import prepare_selected_profile,run_request
 
 class DirectStartTests(unittest.TestCase):
+    def test_mainline_dispatches_without_profile_and_same_request_cannot_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d);root=home/'old-client';root.mkdir()
+            state=root/'state.json';state.write_bytes(b'old history remains private and untouched')
+            folder=home/'runs'/'test';folder.mkdir(parents=True)
+            request=dict(settings=dict(task='mainline',observe=False,data_dir=str(root)),
+                         target=dict(client='mumu',serial='127.0.0.1:16384',package='example.game'),
+                         user_selected_profile=True,run_dir=str(folder),run_id='test')
+            with patch('assistant_instances.exclusive_target'),patch('assistant_worker.prepare_selected_profile') as prepare, \
+                 patch('assistant_worker.validate_run') as validate,patch('assistant_worker.mainline_run') as run:
+                run_request(request)
+                status=read_json(folder/'status.json')
+                run_request(request)
+            run.assert_called_once()
+            prepare.assert_not_called();validate.assert_not_called()
+            self.assertEqual(read_json(folder/'status.json'),status)
+            self.assertEqual(state.read_bytes(),b'old history remains private and untouched')
+            self.assertFalse((folder/'state.json').exists())
+
+    def test_portable_gui_can_open_with_unavailable_legacy_progress(self):
+        with tempfile.TemporaryDirectory() as d,patch('assistant_portable.enabled',return_value=True):
+            home=Path(d);missing=home/'missing'
+            atomic_json(home/'profile.json',{'data_dir':str(missing)})
+            atomic_json(home/'settings.json',{'data_dir':str(missing),'task':'mainline'})
+            self.assertEqual(load_settings(home,require_profile=False)['task'],'mainline')
+            with self.assertRaisesRegex(ValueError,'进度丢失'):load_settings(home)
+            self.assertFalse(missing.exists())
+
     def test_existing_profile_is_read_in_place_without_account_ocr(self):
         root=Path('existing-profile');state={'attempted':{},'completed':{}}
         with patch('assistant_instances.known_target_root',return_value=None),patch('assistant_config.history_gate',return_value=(root,state)),patch('pc_quickstart.inspect_account',side_effect=AssertionError('No account OCR')):

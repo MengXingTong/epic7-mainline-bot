@@ -213,7 +213,7 @@ def known_target_root(target, base):
             roots.add(root)
     for _,home in homes(base):
         request=legacy_request(home)
-        if request and history_key(request['target'])==key:
+        if request and not request.get('current_screen_mainline') and history_key(request['target'])==key:
             value=request.get('settings',{}).get('data_dir')
             root=_profile_path(value) if value else registered_root(home)
             if root:

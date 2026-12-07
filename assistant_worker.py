@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 sys.path.insert(1,str(Path(__file__).resolve().parent/'vendor'))
 from ui_text import ChineseArgumentParser,error_text,scene_name
-from assistant_config import CODE_ROOT,atomic_json,read_json,validate_run,reserve_abyss_entry
+from assistant_config import CODE_ROOT,atomic_json,read_json,validate_run,validate_task_target,reserve_abyss_entry
 from task_blockers import TaskAttention,EntryPreparationDeferred
 from task_timing import TransitionPacer,next_delay,ScreenStabilityGate,needs_stability_wait,ObservationCycle
 from pc_backend import PcSafetyError,InputBusy,FrameExpired,NavigationFrameExpired,NavigationInputDeferred
@@ -16,10 +16,10 @@ class PauseRun(Exception):pass
 class Control:
     def __init__(self,request):
         self.request=request;self.folder=Path(request['run_dir']);self.run_id=request['run_id'];self.started=time.monotonic()
-        self.preview_warning=''
+        self.audit=None;self.preview_warning=''
         self.last={'mode':'starting','status':'正在连接','scene':'—','wins':0,'task':request['settings']['task'],'client':request['target']['client']}
     def check(self):
-        maintenance=self.request.get('arena_maintenance')
+        maintenance=self.request.get('arena_maintenance') or self.request.get('daily_maintenance')
         if maintenance:
             # A same-run local reload is not an invisible second worker. A GUI
             # new Start or changed marker revokes this actor before more input.
@@ -29,6 +29,7 @@ class Control:
         if command.get('run_id')!=self.run_id or command.get('action')=='stop':raise StopRun()
         if command.get('action')=='pause':raise PauseRun()
     def status(self,status=None,**values):
+        if getattr(self,'audit',None) and 'mode' in values:self.audit.set_mode(values['mode'])
         if values.get('mode')=='blocked':values.setdefault('warning','')
         self.last.update(values)
         if status is not None:self.last['status']=status
@@ -38,7 +39,10 @@ class Control:
         shown=dict(self.last)
         if self.preview_warning and shown.get('mode')!='blocked':
             shown['warning']='\n'.join(filter(None,(shown.get('warning',''),self.preview_warning)))
-        atomic_json(self.folder/'status.json',shown)
+        persisted=shown
+        if self.request['settings']['task']=='mainline':
+            persisted={key:value for key,value in shown.items() if key not in ('stage','total_completed')}
+        atomic_json(self.folder/'status.json',persisted)
         print(json.dumps(dict(kind='status',**shown),ensure_ascii=False),flush=True)
     def log(self,text):
         print(json.dumps({'kind':'log','text':text},ensure_ascii=False),flush=True)
@@ -77,12 +81,16 @@ class Control:
 
     def attention(self,exc):
         # Never write the control file: a concurrent Stop must win over this wait.
+        self.attention_approval=None
         old=read_json(self.folder/'control.json',{}).get('command_id')
         self.status(exc.title+'；'+exc.reason,mode='attention',attention_code=exc.code)
         while True:
             command=read_json(self.folder/'control.json',{})
             if command.get('run_id')!=self.run_id or command.get('action')=='stop':raise StopRun()
-            if command.get('action')=='run' and command.get('command_id') and command['command_id']!=old:
+            action=command.get('action')
+            approved=exc.code=='secret_refresh_budget' and action=='confirm_secret_budget'
+            if (action=='run' or approved) and command.get('command_id') and command['command_id']!=old:
+                if approved:self.attention_approval=exc.code
                 self.status('已继续，正在重新读取当前画面。',mode='run',attention_code='')
                 return dict(run_id=self.run_id,action='run',command_id=command['command_id'],
                             attention_code=exc.code,resumed_at=time.time())
@@ -320,9 +328,14 @@ def _abyss_run_with_history(request,control,history_path,state):
 
 def mainline_run(request,control):
     settings,target=request['settings'],request['target']
-    root,state=validate_run(settings,target,allow_reconcile=True)
-    cfg=read_json(root/'config.json',{})
-    cfg.update(max_battle_seconds=cfg.get('max_battle_seconds',1800),start_policy=settings.get('start_policy','current_screen'),fast_mode=settings.get('fast_mode',True))
+    screen_mainline=settings['task']=='mainline'
+    if screen_mainline:
+        root=Path(request['run_dir']).resolve()
+        cfg={}
+    else:
+        root,_=validate_run(settings,target,allow_reconcile=True)
+        cfg=read_json(root/'config.json',{})
+    cfg.update(max_battle_seconds=cfg.get('max_battle_seconds',1800),start_policy='current_screen' if screen_mainline else settings.get('start_policy','current_screen'),fast_mode=settings.get('fast_mode',True))
     cfg['new_account_tutorial']=bool(settings.get('new_account_tutorial',False))
     if target['client']=='mumu':
         cfg.update(settings['mumu']);cfg.update(backend='mumu_adb',serial=target['serial'],package=target['package'])
@@ -334,6 +347,7 @@ def mainline_run(request,control):
     runner.ROOT=root
     from runner import Runner,classify,victory_objectives_verified,unknown_scene_diagnostic
     class ControlledRunner(Runner):
+        persist_progress=not screen_mainline
         def stop(self,status,reason):
             if status=='安全暂停待修复':raise TaskAttention('flow','当前步骤等待处理',reason)
             return super().stop(status,reason)
@@ -357,25 +371,10 @@ def mainline_run(request,control):
         r.pc=backend
     if request.get('preflight_only'):
         frame=r.capture()
-        control.status('主线窗口与进度预检通过；未读取账号，本次未进入关卡。',mode='done',scene=classify(frame),wins=0,total_completed=len(r.s['completed']))
+        control.status('已读取所选客户端的当前画面，本次未进入关卡。',mode='done',scene=classify(frame),wins=0,total_completed=len(r.s['completed']))
         return
     if not settings['observe']:
-        if request.get('mainline_maintenance'):
-            from mainline_maintenance import validate_maintenance
-            proof=validate_maintenance(request,root,r.s)
-            if target['client']=='pc':
-                from dataclasses import asdict
-                if proof.get('target_snapshot')!=asdict(backend.window):raise ValueError('维护窗口几何已变化；不加载旧入口响应链。')
-            if proof.get('seed_story_open_ack'):
-                from story_open_ack import seed_original_open
-                r.capture()  # Fresh positive page, never an input.
-                seed_original_open(r,proof['seed_story_open_ack'],proof)
-            if proof.get('seed_guard_continuation'):
-                from entry_preparation import register_guard_continuation
-                register_guard_continuation(r,proof['seed_guard_continuation'],proof)
-            r.s.setdefault('mainline_maintenance_reloads',[]).append(proof)
-            r.s.pop('attention',None);r.save()
-        else:r.start_current_screen()
+        r.start_current_screen()
     from story_core import StoryController
     r.story=StoryController(r,settings)
     count=lambda:len(r.s['completed'])+r.story.total_wins()
@@ -542,7 +541,12 @@ def prepare_selected_profile(request,control):
                 from penguin_vision import read_observation as penguin_observation
                 from penguin_core import classify as penguin_classify
                 verified_penguin=penguin_classify(penguin_observation(snap.image,ocr,snap.captured_at)).scene in ('penguin_lobby','penguin_sanctuary','penguin_forest','penguin_altar','penguin_dialog')
-            if not (verified_dimension or verified_theater or verified_penguin):raise RuntimeError('首次使用请停在大厅、主线地图、已识别的次元探查页面、可核实剧目/集数的月光剧场列表或已核实的企鹅购买页面；没有创建进度或发送点击。')
+            verified_daily=False
+            if settings.get('task') in ('daily','farm','secret_shop'):
+                from daily_vision import Screen
+                # Reuse this frame's OCR, so a custom lobby never needs a second full OCR pass.
+                verified_daily=Screen.read(snap.image,lambda image:(results,None)).lobby
+            if not (verified_dimension or verified_theater or verified_penguin or verified_daily):raise RuntimeError('首次使用请停在大厅、主线地图、已识别的次元探查页面、可核实剧目/集数的月光剧场列表或已核实的企鹅购买页面；没有创建进度或发送点击。')
         transport.ensure();control.check()
         root,_=initialize_selected(True,home)
         settings.update(data_dir=str(root),portable_first_use=False)
@@ -554,6 +558,7 @@ def acknowledge_previous_stop(root,request,control):
     if request['settings'].get('observe'):return
     marker=Path(root)/'STOP'
     if not marker.exists():return
+    if request.get('daily_maintenance'):raise StopRun()
     if not request.get('user_selected_profile'):raise StopRun()
     stamp=marker.stat().st_mtime
     if not request.get('requested_at') or stamp>request['requested_at']:raise StopRun()
@@ -566,26 +571,44 @@ def acknowledge_previous_stop(root,request,control):
 
 def run_request(request):
     control=Control(request)
+    settings=request['settings']
+    screen_mainline=settings['task']=='mainline'
+    from task_history import Audit,Store,LABELS
+    audit=None
+    if not screen_mainline and not settings.get('observe') and request.get('home'):
+        audit=Audit(Store(request['home']),request['run_id']);control.audit=audit
+        mode=settings['task'];audit.begin('run','mode/'+mode,LABELS.get(mode,mode))
     try:
         from assistant_instances import exclusive_target
         from assistant_config import HOME
         base=Path(request.get('instance_base',os.environ.get('EPIC7_ASSISTANT_BASE',HOME))).resolve()
         with exclusive_target(request['target'],base):
-            root,_=validate_run(request['settings'],request['target'],allow_reconcile=True)
             from runtime_paths import exclusive_profile
-            if request['settings']['observe']:
-                # Independent observer never authorizes account navigation or writes state.
-                root.mkdir(parents=True,exist_ok=True)
+            if screen_mainline:
+                validate_task_target(settings,request['target'])
+                if not settings.get('observe') and not request.get('user_selected_profile'):
+                    raise ValueError('请在助手中选择当前游戏客户端后开始主线。')
+                root=control.folder
             else:
-                while True:
-                    try:
-                        root=prepare_selected_profile(request,control);break
-                    except PauseRun:control.paused()
-                validate_run(request['settings'],request['target'],allow_reconcile=True)
+                root,_=validate_run(settings,request['target'],allow_reconcile=True)
+                if settings['observe']:
+                    root.mkdir(parents=True,exist_ok=True)
+                else:
+                    while True:
+                        try:
+                            root=prepare_selected_profile(request,control);break
+                        except PauseRun:control.paused()
+                    validate_run(settings,request['target'],allow_reconcile=True)
             with exclusive_profile(root):
-                from assistant_instances import remember_target
-                if not request['settings']['observe']:remember_target(request['target'],root,request['home'])
-                acknowledge_previous_stop(root,request,control)
+                if screen_mainline:
+                    if request.get('mainline_maintenance') or (control.folder/'status.json').exists():
+                        control.log('主线任务随助手关闭结束，请从游戏当前画面开始。')
+                        return
+                    control.status('正在读取游戏当前画面。',mode='checking')
+                else:
+                    from assistant_instances import remember_target
+                    if not settings['observe']:remember_target(request['target'],root,request['home'])
+                    acknowledge_previous_stop(root,request,control)
                 while True:
                     try:
                         if request['settings']['task']=='dimension':
@@ -594,6 +617,13 @@ def run_request(request):
                         elif request['settings']['task']=='theater':
                             from theater_worker import run as theater_run
                             theater_run(request,control)
+                        elif request['settings']['task'] in ('daily','farm'):
+                            from daily_worker import run as daily_run
+                            if request.get('daily_side_ops'):daily_run(request,control,side=True)
+                            daily_run(request,control)
+                        elif request['settings']['task']=='secret_shop':
+                            from secret_shop import run as secret_shop_run
+                            secret_shop_run(request,control)
                         elif request['settings']['task']=='arena':
                             from arena_worker import run as arena_run
                             arena_run(request,control)
@@ -606,11 +636,16 @@ def run_request(request):
                         break
                     except PauseRun:control.paused()
         if control.last.get('mode') in ('starting','observe'):control.status('只读检查完成；未发送输入。',mode='done')
-    except StopRun:control.status('已停止；没有关闭游戏或清除历史。',mode='stopped')
+    except StopRun:control.status('本次主线已停止。' if screen_mainline else '已停止；没有关闭游戏或清除历史。',mode='stopped')
     except Exception as exc:
         control.status(error_text(exc),mode='blocked')
         control.log('安全停止：'+error_text(exc))
         with (control.folder/'diagnostic.log').open('a',encoding='utf-8') as f:f.write(traceback.format_exc()+'\n')
+    finally:
+        if audit:
+            mode=control.last.get('mode')
+            outcome=('partial' if control.last.get('daily_partial') else 'checked' if control.last.get('daily_effects')==0 else 'complete') if mode=='done' else 'stopped' if mode=='stopped' else 'failed'
+            audit.end(outcome)
 
 
 def main():

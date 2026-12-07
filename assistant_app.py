@@ -4,125 +4,109 @@ from ui_text import ChineseArgumentParser,error_text
 import ctypes,json,os,queue,subprocess,sys,threading,time,uuid
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog
+from tkinter import ttk, filedialog, messagebox
 from PIL import Image,ImageTk
-from assistant_config import CODE_ROOT,HOME,load_settings,atomic_json,read_json,validate_run,window_layout
+from assistant_config import APP_VERSION,CODE_ROOT,HOME,load_settings,atomic_json,read_json,validate_run,validate_task_target,window_layout
 from assistant_status import activity,scene_caption
 from assistant_selection import TargetSelection
-BG,CARD,INK,MUTED,GREEN,LINE='#f3f6f4','#ffffff','#203c35','#6b8078','#087b65','#dce6e0'
+from assistant_workspace import BG,CARD,INK,MUTED,ACCENT as GREEN,LINE,NAV,NAV_ON,NAV_TEXT,build as build_workspace
 CLIENTS={'自动识别':'auto','MuMu 模拟器':'mumu','电脑客户端':'pc'}
-TASKS={'推进剧情关卡':'mainline','普通深渊':'abyss','圣女3-7':'saint_3_7','次元探查（实验性）':'dimension','月光剧场（实验性）':'theater','买企鹅（实验性）':'penguin','竞技场 NPC（实验性）':'arena'}
+TASKS={'刷取副本':'farm','每日任务':'daily','刷商店':'secret_shop','推进剧情关卡':'mainline','普通深渊':'abyss','圣女3-7':'saint_3_7','次元探查（实验性）':'dimension','月光剧场（实验性）':'theater','买企鹅（实验性）':'penguin','竞技场 NPC（实验性）':'arena'}
 
 class Assistant:
     def __init__(self,root,ui_check=False,read_only=False,*,home=HOME,slot_number=1,base_home=HOME):
         self.home=Path(home).resolve();self.base_home=Path(base_home).resolve();self.slot_number=slot_number
-        self.root=root;self.ui_check=ui_check;self.read_only=bool(read_only);self.settings=load_settings(self.home,inherit_legacy=slot_number==1);self.targets=[];self.filtered=[];self.selection=TargetSelection()
+        self.root=root;self.ui_check=ui_check;self.read_only=bool(read_only);self.settings=load_settings(self.home,inherit_legacy=slot_number==1,require_profile=False);self.targets=[];self.filtered=[];self.selection=TargetSelection()
         if slot_number!=1 and not self.settings.get('worker_python'):
             primary=read_json(self.base_home/'settings.json',{})
             self.settings['worker_python']=primary.get('worker_python','')
         self.scanning=False;self.last_badge=None;self.worker_warning='';self.status=tk.StringVar(value='尚未启动。选择客户端与任务后点开始推进。')
         self.process=None;self.run_dir=None;self.run_id=None;self.mode='idle';self.events=queue.Queue();self.photo=None;self.preview_stamp=None;self.started=None;self.last_heartbeat=time.monotonic();self.closing=False;self.pending_restart=None;self.gui_command_id=None
         root.title(f'第七史诗 · 统一推进助手 #{slot_number}');root.configure(bg=BG)
+        icon=CODE_ROOT/'assets'/'console.ico'
+        if icon.is_file():root.iconbitmap(default=str(icon))
         from ctypes import wintypes
         area=wintypes.RECT();user=ctypes.WinDLL('user32',use_last_error=True)
         if user.SystemParametersInfoW(48,0,ctypes.byref(area),0):
             self.workarea=(area.left,area.top,area.right,area.bottom)
         else:self.workarea=(0,0,root.winfo_screenwidth(),root.winfo_screenheight())
-        layout=window_layout(self.workarea,(root.winfo_screenwidth(),root.winfo_screenheight()))
-        root.geometry(f"{layout['width']}x{layout['height']}+{layout['x']}+{layout['y']}")
-        root.minsize(layout['min_width'],layout['min_height']);root.maxsize(layout['max_width'],layout['max_height'])
+        l,t,r,b=self.workarea;w=min(1240,max(560,r-l-34));h=min(805,max(430,b-t-46))
+        root.geometry(f"{w}x{h}+{l+max(6,(r-l-w)//2)}+{t+max(4,(b-t-h)//2)}")
+        root.minsize(min(930,w),min(625,h))
         root.protocol('WM_DELETE_WINDOW',self.close)
-        style=ttk.Style(root);style.theme_use('clam')
-        style.configure('TCombobox',padding=5,font=('Microsoft YaHei UI',10))
-        style.configure('TCheckbutton',background=CARD,foreground=INK,font=('Microsoft YaHei UI',9))
-        style.configure('Footer.TCheckbutton',background=BG,foreground=INK,font=('Microsoft YaHei UI',9))
-        style.configure('TSpinbox',padding=4,font=('Microsoft YaHei UI',10))
-        style.configure('Activity.Horizontal.TProgressbar',background=GREEN,troughcolor='#e5eee8',bordercolor='#e5eee8',lightcolor=GREEN,darkcolor=GREEN,thickness=5)
-        self.activity_panel=tk.Frame(root,bg=CARD,highlightbackground=LINE,highlightthickness=1)
-        self.activity_panel.pack(side='top',fill='x',padx=20,pady=(12,0))
-        self.activity_title=tk.Label(self.activity_panel,text='未启动 · 当前没有任务在运行',bg=CARD,fg=MUTED,font=('Microsoft YaHei UI',14,'bold'),anchor='w')
-        self.activity_title.pack(fill='x',padx=12,pady=(9,2))
-        self.activity_meta=tk.Label(self.activity_panel,text='任务未启动；点击开始后这里会明确显示状态。',bg=CARD,fg=MUTED,font=('Microsoft YaHei UI',9),anchor='w')
-        self.activity_meta.pack(fill='x',padx=12,pady=(0,5))
-        self.activity_detail=tk.Label(self.activity_panel,text='',bg=CARD,fg=INK,font=('Microsoft YaHei UI',9),anchor='nw',justify='left',height=2,wraplength=550)
-        self.activity_detail.pack(fill='x',padx=12,pady=(0,5))
-        self.activity_detail.bind('<Configure>',lambda e:self.activity_detail.configure(wraplength=max(120,e.width)))
-        self.warning_label=tk.Label(self.activity_panel,text='',bg=CARD,fg='#956116',font=('Microsoft YaHei UI',9),anchor='w',justify='left',wraplength=550)
-        self.warning_label.bind('<Configure>',lambda e:self.warning_label.configure(wraplength=max(120,e.width)))
-        self.activity_progress=ttk.Progressbar(self.activity_panel,mode='indeterminate',length=120,style='Activity.Horizontal.TProgressbar')
-        self.activity_progress.pack(fill='x',padx=12,pady=(0,9))
-        self.footer=tk.Frame(root,bg=BG);self.footer.pack(side='bottom',fill='x',padx=20,pady=(8,14))
-        viewport=tk.Frame(root,bg=BG);viewport.pack(side='top',fill='both',expand=True)
-        self.body_canvas=tk.Canvas(viewport,bg=BG,highlightthickness=0,borderwidth=0)
-        scrollbar=ttk.Scrollbar(viewport,orient='vertical',command=self.body_canvas.yview)
-        scrollbar.pack(side='right',fill='y');self.body_canvas.pack(side='left',fill='both',expand=True)
-        self.body_canvas.configure(yscrollcommand=scrollbar.set)
-        outer=tk.Frame(self.body_canvas,bg=BG);self.body_content=outer
-        body_window=self.body_canvas.create_window((0,0),window=outer,anchor='nw')
-        outer.bind('<Configure>',lambda e:self.body_canvas.configure(scrollregion=self.body_canvas.bbox('all')))
-        self.body_canvas.bind('<Configure>',lambda e:self.body_canvas.itemconfigure(body_window,width=e.width))
-        root.bind('<MouseWheel>',lambda e:self.body_canvas.yview_scroll(-int(e.delta/120),'units') if not isinstance(e.widget,(tk.Text,ttk.Combobox,ttk.Spinbox)) else None)
-        content=tk.Frame(outer,bg=BG);content.pack(fill='both',expand=True,padx=20,pady=(16,12));outer=content
-        tk.Label(outer,text='第七史诗 / 统一推进助手',bg=BG,fg=GREEN,font=('Segoe UI',9,'bold')).pack(anchor='w')
-        tk.Label(outer,text='统一推进助手',bg=BG,fg=INK,font=('Microsoft YaHei UI',22,'bold')).pack(anchor='w',pady=(4,2))
-        tk.Label(outer,text=f'助手 #{slot_number} · 可多开；每个窗口选择不同客户端 · 保留原进度',bg=BG,fg=MUTED,font=('Microsoft YaHei UI',10)).pack(anchor='w',pady=(0,13))
-        connection=self.card(outer)
-        connection.columnconfigure(1,weight=1)
-        self.client=tk.StringVar(value='自动识别')
-        self.task=tk.StringVar(value=next(k for k,v in TASKS.items() if v==self.settings.get('task','mainline')))
-        self.instance=tk.StringVar(value='正在检测客户端…')
-        self.client_box=self.combo(connection,'客户端',self.client,list(CLIENTS),0)
-        self.refresh_button=self.button(connection,'刷新',self.scan,'#e8f0eb',INK);self.refresh_button.grid(row=0,column=2,padx=(8,0))
-        self.import_button=None
-        if not self.read_only:
-            self.import_button=self.button(connection,'使用原进度…',self.import_profile,'#e8f0eb',INK)
-            self.import_button.grid(row=4,column=0,columnspan=3,sticky='ew',pady=(7,0))
-        self.target_box=self.combo(connection,'绑定实例',self.instance,[],1,columnspan=2)
-        self.task_box=self.combo(connection,'推进任务',self.task,list(TASKS),2,columnspan=2)
-        self.penguin_quantity=tk.StringVar(value=str(self.settings.get('penguin_quantity','')))
-        self.penguin_label=tk.Label(connection,text='企鹅总只数',bg=CARD,fg=MUTED,font=('Microsoft YaHei UI',9))
-        self.penguin_label.grid(row=3,column=0,sticky='w',pady=4)
-        self.penguin_box=ttk.Spinbox(connection,from_=1,to=999999,textvariable=self.penguin_quantity,width=12)
-        self.penguin_box.grid(row=3,column=1,columnspan=2,sticky='ew',pady=4)
-        self.arena_count=tk.StringVar(value=str(self.settings.get('arena_count','')))
-        self.arena_label=tk.Label(connection,text='NPC 对战次数',bg=CARD,fg=MUTED,font=('Microsoft YaHei UI',9))
-        self.arena_label.grid(row=3,column=0,sticky='w',pady=4)
-        self.arena_box=ttk.Spinbox(connection,from_=1,to=9999,textvariable=self.arena_count,width=12)
-        self.arena_box.grid(row=3,column=1,columnspan=2,sticky='ew',pady=4)
-        self.client_box.bind('<<ComboboxSelected>>',lambda e:self.filter_targets())
-        self.target_box.bind('<<ComboboxSelected>>',lambda e:self.choose_target())
-        self.task_box.bind('<<ComboboxSelected>>',lambda e:(self.update_note(),self.update_buttons()))
-        status_card=self.card(outer)
-        tk.Label(status_card,text='当前步骤 / 需要处理的原因',bg=CARD,fg=MUTED,font=('Microsoft YaHei UI',9)).pack(anchor='w',pady=(0,4))
-        tk.Label(status_card,textvariable=self.status,bg=CARD,fg=GREEN,font=('Microsoft YaHei UI',10,'bold'),wraplength=550,justify='left').pack(anchor='w')
-        stats=tk.Frame(status_card,bg=CARD);stats.pack(fill='x',pady=(9,0))
-        self.scene=tk.StringVar(value='—');self.wins=tk.StringVar(value='0');self.elapsed=tk.StringVar(value='00:00')
-        for title,var in [('当前界面',self.scene),('本次通关',self.wins),('运行时长',self.elapsed)]:
-            cell=tk.Frame(stats,bg=CARD);cell.pack(side='left',fill='x',expand=True)
-            caption=tk.Label(cell,text=title,bg=CARD,fg=MUTED,font=('Microsoft YaHei UI',9));caption.pack(anchor='w')
-            if title=='本次通关':self.wins_caption=caption
-            tk.Label(cell,textvariable=var,bg=CARD,fg=INK,font=('Microsoft YaHei UI',10),wraplength=210,justify='left').pack(anchor='w',pady=(3,0))
-        preview_card=self.card(outer)
-        tk.Label(preview_card,text='客户端画面',bg=CARD,fg=INK,font=('Microsoft YaHei UI',10,'bold')).pack(anchor='w')
-        self.preview=tk.Label(preview_card,bg='#eaf0ec',fg=MUTED,text='开始后显示游戏画面\n\n截图仅在本机处理，不上传',font=('Microsoft YaHei UI',10),height=6)
-        self.preview.pack(fill='x',pady=(8,0))
-        options=self.card(outer)
-        self.run_policy=tk.Label(options,text='持续推进 · 不设次数上限',bg=CARD,fg=GREEN,font=('Microsoft YaHei UI',10,'bold'))
-        self.run_policy.pack(anchor='w')
-        tk.Label(self.footer,text='买企鹅仅按指定数量消费祭坛资源 · 不买体力、不复活、不重试关卡 · 换账号请用对应进度',bg=BG,fg=MUTED,font=('Microsoft YaHei UI',9),wraplength=590,justify='left').pack(anchor='w',pady=(0,7))
-        self.task_guard=tk.Label(options,text='仅普通深渊 · 不购买 / 不复活 / 不重试战败关卡',bg='#e8f4ec',fg=GREEN,font=('Microsoft YaHei UI',9),padx=8,pady=7)
-        self.task_guard.pack(fill='x',pady=(9,0))
-        actions=tk.Frame(self.footer,bg=BG);actions.pack(fill='x')
-        self.start_button=self.button(actions,'开始推进',self.start,GREEN,'white');self.start_button.pack(side='left',fill='x',expand=True,padx=(0,8))
-        self.pause_button=self.button(actions,'暂停',self.pause,'#e2ebe5',INK);self.pause_button.pack(side='left',padx=(0,8))
-        self.stop_button=self.button(actions,'停止',self.stop,'#e2ebe5',INK);self.stop_button.pack(side='left')
-        self.note=tk.StringVar()
-        tk.Label(outer,textvariable=self.note,bg=BG,fg='#86602c',font=('Microsoft YaHei UI',9),wraplength=590,justify='left').pack(anchor='w',pady=(0,7))
-        self.logs=tk.Text(outer,height=3,bg='#e9efeb',fg=MUTED,font=('Microsoft YaHei UI',9),relief='flat',padx=9,pady=7,wrap='word',state='disabled')
-        self.logs.pack(fill='both',expand=True)
+        self.finish_existing_managed=False
+        self.attention_code=''
+        build_workspace(self,CLIENTS,TASKS)
         self.update_note();self.update_buttons();self.update_activity()
         if not ui_check:root.after(300,self.initial_scan);root.after(200,self.pump)
 
+    def switch_workspace(self,key):
+        from assistant_workspace import NAV,NAV_ON,NAV_TEXT
+        if self.process and self.process.poll() is None and key in ('farm','daily','secret_shop') and TASKS[self.task.get()]!=key:
+            return
+        if key in ('farm','daily','secret_shop'):
+            self.task.set(next(a for a,v in TASKS.items() if v==key))
+        self.workspace_nav=key
+        self.workspace_page='monitor' if key=='monitor' else 'setup'
+        if self.workspace_page=='monitor':
+            self.setup.pack_forget();self.monitor.pack(fill='both',expand=True)
+            self.heading.set('执行记录');self.subtitle.set('实时状态、已核实结果和本机历史。')
+        else:
+            self.monitor.pack_forget()
+            if not self.setup.winfo_manager():self.setup.pack(fill='both',expand=True)
+            self.update_note()
+        self.body_canvas.yview_moveto(0);self.update_buttons()
+
+    def update_workspace_selection(self):
+        current=TASKS[self.task.get()]
+        selected='monitor' if self.workspace_page=='monitor' else 'advanced' if self.workspace_nav=='advanced' else current if current in ('farm','daily','secret_shop') else 'advanced'
+        for key,widget in self.nav_buttons.items():
+            widget.configure(bg=NAV_ON if key==selected else NAV,fg='white' if key==selected else NAV_TEXT)
+        self.breadcrumb.set('工作台  /  '+('执行记录' if selected=='monitor' else self.task.get()))
+        target=self.selection.ready and not self.scanning
+        if self.scanning:self.target_badge.set('○  检测客户端')
+        elif target:
+            chosen=self.selection.target()
+            if chosen['client']=='mumu':self.target_badge.set('●  MuMu '+str(chosen.get('mumu_index','')).zfill(2)+'  ·  已连接')
+            else:self.target_badge.set('●  电脑客户端  ·  已连接')
+        else:self.target_badge.set('○  尚未绑定实例')
+
+    def update_quote(self,data):
+        import math
+        quote=data.get('managed_quote')
+        if isinstance(quote,dict) and getattr(self,'budget_time',None):
+            if quote.get('existing'):
+                self.budget_time.set('接续已完成的托管')
+                self.budget_energy.set('不新增行动力');self.budget_leaf.set('不新增生命之叶')
+            elif all(isinstance(quote.get(k),int) for k in ('expected_seconds','energy','leaf')):
+                self.budget_time.set(f"约 {math.ceil(quote['expected_seconds']/60)} 分钟")
+                self.budget_energy.set(f"{quote['energy']} 行动力");self.budget_leaf.set(f"{quote['leaf']} 生命之叶")
+        if data.get('energy_check') and getattr(self,'preflight_status',None):
+            self.preflight_status.set(data['energy_check'])
+        phase=data.get('daily_phase')
+        for i,w in enumerate(getattr(self,'phase_cells',())):
+            w.configure(bg='#eee6f6' if i==phase else CARD,fg=GREEN if i==phase else MUTED)
+
+    def open_timing_history(self):
+        from task_history import Store,OUTCOMES,duration
+        history=Store(self.home);rows=history.recent()
+        top=tk.Toplevel(self.root);top.title('任务用时记录 · 本机');top.configure(bg=BG)
+        top.geometry('690x420');top.minsize(500,280);top.transient(self.root)
+        tk.Label(top,text='最近任务用时',bg=BG,fg=INK,font=('Microsoft YaHei UI',15,'bold')).pack(anchor='w',padx=14,pady=(12,2))
+        note='不含人工暂停的执行用时用于估算；失败、中止与跳过仅保留记录。' if rows else ('读取记录失败，未影响游戏任务。' if history.error else '还没有执行记录；这里不会填入模拟用时。')
+        tk.Label(top,text=note,bg=BG,fg=MUTED,font=('Microsoft YaHei UI',9)).pack(anchor='w',padx=14,pady=(0,8))
+        frame=tk.Frame(top,bg=BG);frame.pack(fill='both',expand=True,padx=12,pady=(0,12))
+        table=ttk.Treeview(frame,columns=('date','item','outcome','active','wall'),show='headings')
+        for key,title,width in [('date','开始时间',117),('item','任务 / 环节',190),('outcome','结果',78),('active','执行用时',82),('wall','含暂停总用时',105)]:
+            table.heading(key,text=title);table.column(key,width=width,anchor='w')
+        bar=ttk.Scrollbar(frame,orient='vertical',command=table.yview);table.configure(yscrollcommand=bar.set)
+        bar.pack(side='right',fill='y');table.pack(side='left',fill='both',expand=True)
+        for started,label,status,active,wall,_units in rows:
+            table.insert('','end',values=(time.strftime('%m-%d %H:%M:%S',time.localtime(started)),label,OUTCOMES.get(status,status),duration(active),duration(wall)))
+    def save_daily_plan(self,config):
+        if self.process and self.process.poll() is None:raise ValueError('任务运行中不能覆盖计划。')
+        from assistant_portable import save_settings
+        value=dict(self.settings,daily_plan=config);save_settings(value,self.home);self.settings=value
     def card(self,parent):
         border=tk.Frame(parent,bg=CARD,highlightbackground=LINE,highlightthickness=1);border.pack(fill='x',pady=(0,10))
         inner=tk.Frame(border,bg=CARD);inner.pack(fill='both',expand=True,padx=13,pady=11);return inner
@@ -177,6 +161,10 @@ class Assistant:
         if value['task']=='arena':
             from arena_core import count
             value['arena_count']=count(self.arena_count.get())
+        if value['task'] in ('daily','farm'):value['daily_plan']=self.plan.export()
+        if value['task']=='secret_shop':
+            from secret_shop import count
+            value['secret_refreshes']=count(self.secret_refreshes.get())
         return value
     def filter_targets(self):
         self.selection.refresh(self.targets,CLIENTS[self.client.get()])
@@ -192,45 +180,89 @@ class Assistant:
         penguin=TASKS[self.task.get()]=='penguin'
         if penguin:self.penguin_label.grid();self.penguin_box.grid()
         else:self.penguin_label.grid_remove();self.penguin_box.grid_remove()
-        if hasattr(self,'run_policy'):self.run_policy.configure(text='按指定总只数购买 · 不超买、不补购资源' if penguin else '按指定次数完成 NPC 对战 · 独立结算计数' if arena else '持续推进 · 不设次数上限')
-        if hasattr(self,'task_guard'):self.task_guard.configure(text='仅购买企鹅 · 不补购资源 · 未决扣费不重发' if penguin else '仅 NPC 对战 · 不买挑战书 / 不复活 / 不重试战败' if arena else '仅普通深渊 · 不购买 / 不复活 / 不重试战败关卡')
+        secret=TASKS[self.task.get()]=='secret_shop'
+        if secret:self.secret_label.grid();self.secret_box.grid()
+        else:self.secret_label.grid_remove();self.secret_box.grid_remove()
+        if hasattr(self,'run_policy'):self.run_policy.configure(text='按总只数精确分批购买 · 不超买、不补料' if penguin else '按指定场次打 NPC · 独立结算计次' if arena else '完整滚动扫描 · 只统计目标书签' if secret else '持续推进 · 不设次数上限')
+        if hasattr(self,'task_guard'):self.task_guard.configure(text='只买企鹅 · 不补买材料 · 扣费未确认时不重复点击' if penguin else '仅打 NPC · 不买票 / 不复活 / 战败不重试' if arena else '填 0 只看当前页；填大于 0 会先弹窗确认天空石总预算，绝不买书签或充值。' if secret else '仅普通深渊 · 不买票 / 不复活 / 战败不重试')
         if hasattr(self,'wins_caption'):self.wins_caption.configure(text='已购企鹅' if penguin else '已完成 / 目标' if arena else '本次观览' if TASKS[self.task.get()]=='theater' else '本次通关')
         try:target=self.selected_target();client=target['client']
         except ValueError:client=CLIENTS.get(self.client.get())
         if client=='mumu':
-            text='MuMu 使用 ADB，不占电脑鼠标和焦点；模拟器内需保持游戏打开。'
-            if TASKS[self.task.get()]=='abyss':text+=' MuMu深渊尚未实机验收，无法确认界面时停止。'
-        else:text='PC后台消息：已实测无焦点导航与截图；整场后台推进、拖动/CG仍待验收。不支持最小化；鼠标仅悬停不暂停；实际按住鼠标/修饰键时让行，松开后重新取图。'
+            text='MuMu 走 ADB 后台通道，不占电脑鼠标和焦点；模拟器里保持游戏开着即可。'
+            if TASKS[self.task.get()]=='abyss':text+=' MuMu 深渊还在测试中，遇到认不清的画面会自动暂停。'
+        else:text='PC 后台模式无需置顶，但请勿最小化游戏；鼠标移过去不暂停，按住键鼠时自动让行，松开后继续。整场后台与拖动/CG 仍在测试中。'
         if TASKS[self.task.get()]=='dimension':
-            text+=' 次元探查仅完成部分导航验收，路线、抉择、招募与通关待实测；新界面留证后等待处理，不自动重打。'
+            text+=' 实验性：仅跑通部分入口导航，路线、招募和通关仍在测试；遇到新画面自动留证暂停，不乱点。'
         if TASKS[self.task.get()]=='theater':
-            text+=' 月光剧场仅实验性 PC 后台：先手动打开剧场列表；每集仅允许明确的一张剧场门票，不购买。逐帧识别剧情翻页，战斗等待；剧目/集数或完成证据不完整则等待处理，整集与跨剧目尚未实机验收。'
+            text+=' 实验性（仅 PC 后台）：请先手动打开月光剧场列表。每集最多确认 1 张现有门票，绝不购买；遇战斗自动等待，异常会暂停。'
         if arena:
-            text+=' NPC竞技场为实验性模式：竞技场→新手竞技场→NPC对战；每把选择首位对手，费用仅1张现有挑战书，开启自动战斗后等待独立结算。未知/战败/资源不足停止；不购买、不重复未决入场。MuMu尚未实机验收。'
+            text+=' 实验性（MuMu 未测试）：自动进新手竞技场打首位 NPC，只用现有 1 张挑战书，不买票、战败不重试。'
         if penguin:
-            text+=' 买企鹅为实验性 PC 后台模式：填写总只数（不是购买次数），圣域→精灵之森→成长祭坛→企鹅巢穴；每批最多以本帧为准，尾批精确调数。仅购买企鹅；未决扣费不重发。已验收导航与数量弹窗，实际扣费/结果闭环待授权实测。'
-        if not self.settings.get('data_dir'):
-            text+=' 首次开始会建立本机进度；已有记录先关联。不读取账号或服务器。'
-        elif TASKS[self.task.get()] in ('mainline','saint_3_7'):
+            text+=' 实验性（仅 PC 后台）：填总只数（不是点几次），自动去企鹅巢穴分批买并精准调尾批；不补买材料，扣费闭环仍在测试。'
+        if secret:text+=' 只统计圣约书签和神秘书签，绝不自动购买。'
+        current=TASKS[self.task.get()]
+        if self.import_button:
+            if current=='mainline':self.import_button.grid_remove()
+            else:self.import_button.grid()
+        if current=='mainline':
+            text+=' 直接从当前画面判断通关与解锁，无需关联旧进度。'
+        elif not self.settings.get('data_dir'):
+            text+=' 首次使用自动本机建档；换号请先关联原进度，不读取账号信息。'
+        elif current=='saint_3_7':
             try:
                 state=read_json(Path(self.settings.get('data_dir',''))/'state.json',{})
                 text+=' 原主线记录 '+str(len(state.get('completed',{})))+' 关；'
-                text+='从当前画面继续，不回查旧关；原入场记录留档，不重复入场。'
-            except Exception:text+='原进度需要检查，不能清空替代。'
-        if TASKS[self.task.get()]=='saint_3_7':text+=' 当前已打开的圣女支线先推进到3-7；成功后只刷3-7，战败不重试、不购买体力。'
-        elif TASKS[self.task.get()]=='mainline':text+=' 当前旧版支线也按剧情布局推进；从大厅开始默认主线。'
+                text+='从当前画面继续，不回查旧关，保留全部原记录。'
+            except Exception:text+='原进度文件需要检查，请勿清空替代。'
+        if TASKS[self.task.get()]=='saint_3_7':text+=' 当前打开圣女支线时自动推到 3-7，通关后循环刷 3-7；不买体力、战败即停。'
+        elif TASKS[self.task.get()]=='mainline':text+=' 同布局旧支线也支持通用推进；从大厅启动默认走主线。'
+        if current in ('daily','farm'):
+            if self.options_shell.winfo_manager():self.options_shell.pack_forget()
+            if not self.plan_frame.winfo_manager():self.plan_frame.pack(fill='x',pady=(0,12))
+            self.plan.show_mode(current);self.wins_caption.configure(text='已完成场次')
+        else:
+            self.plan_frame.pack_forget()
+            if not self.options_shell.winfo_manager():self.options_shell.pack(fill='x',pady=(0,12))
+        if current not in ('daily','farm') or self.workspace_nav=='advanced':
+            if not self.advanced_box.winfo_manager():self.advanced_box.pack(fill='x',pady=(0,10),before=self.plan_frame if self.plan_frame.winfo_manager() else self.options_shell)
+        else:self.advanced_box.pack_forget()
+        if self.workspace_page!='monitor':
+            self.heading.set(self.task.get())
+            self.subtitle.set('自动滚动统计圣约与神秘书签，刷新前先确认天空石预算。' if secret else '按顺序挂机并清日常，确认队列后直接开始。' if current in ('daily','farm') else '选好游戏窗口与任务后直接开始。')
+        if current in ('daily','farm'):
+            if not self.preflight_label.winfo_manager():self.preflight_label.pack(fill='x',pady=(3,3),before=self.activity_title)
+        else:self.preflight_label.pack_forget()
+        self.summary_title.set('本次商店扫描' if secret else '本次托管预算' if current in ('daily','farm') else '运行控制')
+        self.summary_note.set('起始页及每次确认刷新后的货架' if secret else '游戏内预计耗时（不含日常收菜）')
+        if secret:
+            self.budget_time.set('只统计两种书签')
+            self.budget_metrics.pack_forget();self.history_note.pack_forget()
+            self.phase_card.master.pack_forget()
+        else:
+            if self.budget_time.get()=='只统计两种书签':self.budget_time.set('等待客户端报价')
+            if not self.budget_metrics.winfo_manager():self.budget_metrics.pack(fill='x',before=self.activity_title)
+            if not self.history_note.winfo_manager():self.history_note.pack(fill='x',pady=(10,5),before=self.activity_title)
+            if not self.phase_card.master.winfo_manager():self.phase_card.master.pack(fill='x',pady=(0,10))
         self.note.set(text)
+        self.update_workspace_selection()
     def update_buttons(self):
         alive=bool(self.process and self.process.poll() is None)
         label='继续观察' if self.mode=='paused' and self.read_only else ('继续推进' if self.mode=='paused' else ('开始观察' if self.read_only else '开始推进'))
+        if TASKS[self.task.get()] in ('daily','farm') and not alive and not self.read_only:
+            label='开始每日任务' if TASKS[self.task.get()]=='daily' else '开始刷取副本'
         if TASKS[self.task.get()]=='penguin' and not self.read_only:label='继续购买' if self.mode=='paused' else '开始购买'
         if alive and self.mode not in ('paused','attention'):label={'starting':'检查中…','checking':'检查中…','recovering':'恢复画面中…','waiting_input':'等待输入空闲…','waiting_scene':'核对画面中…','waiting_evidence':'核实结果中…','pausing':'暂停中…','stopping':'停止中…','observe':'观察中…','run':'观察中…' if self.read_only else '推进中…'}.get(self.mode,'等待进程退出…')
-        if self.mode=='attention' and alive:label='处理后继续'
+        if TASKS[self.task.get()]=='secret_shop' and not alive:label='开始检查书签'
+        if self.mode=='attention' and alive:label='确认刷新预算' if self.attention_code=='secret_refresh_budget' else '处理后继续'
         if self.scanning:label='检测客户端中…'
         selected=self.selection.ready and self.instance.get()==self.selection.display
         self.start_button.configure(text=label,state='disabled' if self.scanning or (alive and self.mode not in ('paused','attention')) or (not alive and not selected) else 'normal')
         self.pause_button.configure(state='normal' if alive and self.mode in ('run','observe','starting','checking','recovering','waiting_input','waiting_scene','waiting_evidence') else 'disabled')
         self.stop_button.configure(state='normal' if alive and self.mode not in ('stopping','stopped','done','blocked') else 'disabled')
+        self.update_workspace_selection()
+        if hasattr(self,'monitor_pause'):
+            self.monitor_pause.configure(state=self.pause_button.cget('state'));self.monitor_stop.configure(state=self.stop_button.cget('state'))
         self.update_activity()
     def update_activity(self):
         alive=bool(self.process and self.process.poll() is None)
@@ -241,7 +273,7 @@ class Assistant:
             if not self.warning_label.winfo_manager():self.warning_label.pack(fill='x',padx=12,pady=(0,5),before=self.activity_progress)
         elif self.warning_label.winfo_manager():self.warning_label.pack_forget()
         self.activity_detail.configure(text=self.status.get().replace('\n',' ')[:150],fg=view.color if self.mode in ('blocked','attention') else INK)
-        self.root.title(view.title.split(' · ')[0]+f' | 第七史诗 · 统一推进助手 #{self.slot_number}')
+        self.root.title(view.title.split(' · ')[0]+f' | 第七史诗 · 行动控制台 {APP_VERSION} #{self.slot_number}')
         if view!=self.last_badge:
             self.activity_progress.stop()
             self.activity_progress.configure(mode='indeterminate' if view.moving else 'determinate')
@@ -255,14 +287,16 @@ class Assistant:
             if self.mode=='waiting_evidence':text='持续读取新画面，证据齐全后自动推进，无需反复点继续  |  本次用时 '+self.elapsed.get()
             if self.mode=='waiting_scene':text='画面稳定后自动判断，不需要重新开始  |  本次用时 '+self.elapsed.get()
             elif age>15 and self.mode not in ('paused','attention'):text+='  · 仍在等待响应，不代表已卡死'
-        else:text='任务没有运行。点击开始才会启动；说明文字不代表任务已开始。'
+        else:text='实时画面和日志在「执行记录」。'
         self.activity_meta.configure(text=text)
 
     def lock_choices(self,locked):
+        if hasattr(self,'plan'):self.plan.set_locked(locked)
         for widget in (self.client_box,self.target_box,self.task_box):widget.configure(state='disabled' if locked else 'readonly')
         self.refresh_button.configure(state='disabled' if locked else 'normal')
         self.penguin_box.configure(state='disabled' if locked else 'normal')
         self.arena_box.configure(state='disabled' if locked else 'normal')
+        self.secret_box.configure(state='disabled' if locked else 'normal')
         if self.import_button:self.import_button.configure(state='disabled' if locked else 'normal')
     def initial_scan(self):
         # A failed explicit resume must remain visible, never become idle.
@@ -296,27 +330,44 @@ class Assistant:
         if self.scanning:
             self.status.set('正在检测客户端；请等待检测完成后再开始。');return
         if self.process and self.process.poll() is None:
-            if self.mode in ('paused','attention'):self.command('run');self.mode='starting';self.last_heartbeat=time.monotonic();self.update_buttons()
+            if self.mode in ('paused','attention'):
+                action='run'
+                if self.mode=='attention' and self.attention_code=='secret_refresh_budget':
+                    if not messagebox.askyesno('确认刷商店预算',self.status.get(),parent=self.root,default='no'):return
+                    action='confirm_secret_budget'
+                self.command(action);self.mode='starting';self.last_heartbeat=time.monotonic();self.update_buttons()
             else:self.status.set('当前任务仍在运行；先暂停或停止后再切换。')
             return
         try:
             settings=self.current_settings();target=self.selected_target()
-            from assistant_instances import resolve_target_profile
-            settings,profile_resolution=resolve_target_profile(settings,target,self.base_home)
-            validate_run(settings,target,allow_reconcile=True,home=self.home)
+            screen_mainline=settings['task']=='mainline'
+            if screen_mainline:
+                validate_task_target(settings,target)
+                profile_resolution=None
+            else:
+                from assistant_portable import enabled,registered_root
+                if enabled():registered_root(self.home)
+                from assistant_instances import resolve_target_profile
+                settings,profile_resolution=resolve_target_profile(settings,target,self.base_home)
+                validate_run(settings,target,allow_reconcile=True,home=self.home)
             py=settings.get('worker_python','')
             if not Path(py).is_file():raise ValueError('工作运行库不存在，停止启动。')
             from assistant_portable import save_settings
             self.settings=settings;save_settings(settings,self.home)
+            self.preflight_status.set('开始刷本前核对剩余场次体力。');self.attention_code=''
             self.run_id=uuid.uuid4().hex;self.run_dir=self.home/'runs'/self.run_id;self.run_dir.mkdir(parents=True)
             request={'run_id':self.run_id,'run_dir':str(self.run_dir),'home':str(self.home),'instance_base':str(self.base_home),'instance_number':self.slot_number,'settings':settings,'target':target,'user_selected_profile':not self.read_only,'requested_at':time.time()}
+            if screen_mainline:
+                request['current_screen_mainline']=True
+                request['settings']={k:v for k,v in settings.items() if k not in ('data_dir','profile_choice','portable_first_use')}
             if profile_resolution:request['profile_resolution']=profile_resolution
+            if self.finish_existing_managed:request['finish_existing_managed']=True;self.finish_existing_managed=False
             atomic_json(self.run_dir/'request.json',request);self.command('run')
             self.launch_worker(request)
         except Exception as exc:self.mode='blocked';self.status.set(error_text(exc));self.log(str(exc));self.update_buttons()
     def launch_worker(self,request):
         py=request['settings']['worker_python']
-        request_path=self.run_dir/('mainline-maintenance-request.json' if request.get('mainline_maintenance') else 'request.json')
+        request_path=self.run_dir/('daily-maintenance-request.json' if request.get('daily_recheck_only') else 'request.json')
         env=os.environ.copy();env['EPIC7_ASSISTANT_HOME']=str(self.home);env['EPIC7_ASSISTANT_BASE']=str(self.base_home)
         self.process=subprocess.Popen([py,'-B','-X','utf8',str(CODE_ROOT/'assistant_worker.py'),'--request',str(request_path)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',bufsize=1,cwd=str(CODE_ROOT),env=env,creationflags=subprocess.CREATE_NO_WINDOW)
         atomic_json(self.home/'active-run.json',{'run_id':self.run_id,'run_dir':str(self.run_dir),'worker_pid':self.process.pid})
@@ -359,7 +410,7 @@ class Assistant:
     def pause(self):
         if self.process and self.process.poll() is None:self.command('pause');self.mode='pausing';self.status.set('正在安全暂停；不清除本次上下文。');self.update_buttons()
     def stop(self):
-        if self.process and self.process.poll() is None:self.command('stop');self.mode='stopping';self.status.set('正在停止输入，保留全部进度…');self.update_buttons()
+        if self.process and self.process.poll() is None:self.command('stop');self.mode='stopping';self.status.set('正在停止输入…');self.update_buttons()
     def worker_exited(self,pid):
         """Finalize only an observed OS exit, not stdout EOF or a terminal label."""
         child=self.process
@@ -392,7 +443,10 @@ class Assistant:
                         incoming=data['mode']
                         if self.mode=='stopping' and incoming not in ('stopped','done','blocked'):continue
                         if self.mode=='pausing' and incoming not in ('paused','stopped','done','blocked'):continue
-                        self.mode=incoming;self.worker_warning=data.get('warning','');self.status.set(data['status']);self.scene.set(scene_caption(data));self.wins.set(str(data.get('wins',0)));self.last_heartbeat=time.monotonic();self.update_buttons()
+                        self.mode=incoming;self.attention_code=data.get('attention_code','');self.worker_warning=data.get('warning','');self.status.set(data['status']);self.scene.set(scene_caption(data))
+                        prior=data.get('settled_previous',0);new=data.get('wins',0)
+                        self.wins.set(f'接续 {prior} 场 / 新开 {new}' if prior else str(new))
+                        self.last_heartbeat=time.monotonic();self.update_quote(data);self.update_buttons()
                     elif data.get('kind')=='log':self.log(data['text'])
                 elif kind=='exit':self.worker_exited(data)
         except queue.Empty:pass
@@ -404,7 +458,7 @@ class Assistant:
             if command.get('command_id') and command['command_id']!=self.gui_command_id:
                 self.gui_command_id=command['command_id']
                 if command.get('expected_run_id')==self.run_id and command.get('task') in TASKS.values() and command.get('action')=='restart':
-                    if command['task'] in ('penguin','arena'):raise ValueError('指定数量/次数的任务不能通过维护重启重复旧目标；请停止后在界面确认本次目标，再明确开始。')
+                    if command['task'] in ('penguin','arena','daily','farm','secret_shop'):raise ValueError('指定数量/次数的任务不能通过维护重启重复旧目标；请停止后在界面确认本次目标，再明确开始。')
                     self.pending_restart=command['task']
                     if self.process and self.process.poll() is None:self.stop()
             if self.pending_restart and not self.closing and (self.process is None or self.process.poll() is not None):
@@ -435,7 +489,8 @@ class Assistant:
 
 
 def main():
-    ap=ChineseArgumentParser();ap.add_argument('--instance',type=int);ap.add_argument('--resume-run');ap.add_argument('--autostart',action='store_true');ap.add_argument('--ui-check',action='store_true');ap.add_argument('--ui-exercise',action='store_true');ap.add_argument('--client',choices=('auto','mumu','pc'));ap.add_argument('--task',choices=('mainline','abyss','saint_3_7','dimension','theater','penguin','arena'));ap.add_argument('--penguin-quantity');ap.add_argument('--arena-count');args=ap.parse_args()
+    ap=ChineseArgumentParser();ap.add_argument('--instance',type=int);ap.add_argument('--resume-run');ap.add_argument('--autostart',action='store_true');ap.add_argument('--ui-check',action='store_true');ap.add_argument('--ui-exercise',action='store_true');ap.add_argument('--legacy-tk',action='store_true');ap.add_argument('--client',choices=('auto','mumu','pc'));ap.add_argument('--task',choices=('mainline','abyss','saint_3_7','dimension','theater','penguin','arena','daily','farm','secret_shop'));ap.add_argument('--penguin-quantity');ap.add_argument('--arena-count');ap.add_argument('--secret-refreshes');ap.add_argument('--adopt-managed',action='store_true');args=ap.parse_args()
+    if args.adopt_managed and (not args.autostart or args.task!='daily' or args.resume_run or args.ui_check or args.ui_exercise):ap.error('接续托管仅使用明确自动开始的每日任务。')
     if args.resume_run and (args.autostart or args.ui_check or args.ui_exercise or args.task or args.client or args.penguin_quantity is not None or args.arena_count is not None):
         ap.error('--resume-run不能与新开始、界面测试或改选目标组合。')
     from assistant_instances import reserve_window,resume_slot,slot_home
@@ -451,11 +506,26 @@ def main():
         number=lease.number
     else:number=number or 1
     home=slot_home(HOME,number)
+    if not args.ui_check and not args.ui_exercise and not args.legacy_tk:
+        try:
+            from assistant_web_shell import launch_web_app
+            if launch_web_app(args,home=home,base_home=HOME,slot_number=number):
+                if lease:lease.close()
+                return
+        except Exception as exc:
+            try:
+                home.mkdir(parents=True,exist_ok=True)
+                (home/'web-ui-fallback.log').write_text(str(exc),encoding='utf-8')
+            except OSError:
+                pass
     root=tk.Tk();app=Assistant(root,args.ui_check,read_only=args.ui_exercise,home=home,slot_number=number,base_home=HOME)
+    app.finish_existing_managed=args.adopt_managed
     if args.client:app.client.set(next(k for k,v in CLIENTS.items() if v==args.client))
     if args.task:app.task.set(next(k for k,v in TASKS.items() if v==args.task))
     if args.penguin_quantity is not None:app.penguin_quantity.set(args.penguin_quantity)
     if args.arena_count is not None:app.arena_count.set(args.arena_count)
+    if args.secret_refreshes is not None:app.secret_refreshes.set(args.secret_refreshes)
+    if args.task in ('daily','farm','secret_shop'):app.switch_workspace(args.task)
     app.update_note();app.update_buttons()
     if args.resume_run:root.after(0,lambda:app.resume_existing(args.resume_run))
     if args.autostart and not args.ui_check and not args.ui_exercise:
@@ -466,6 +536,8 @@ def main():
                 app.mode='blocked';app.status.set('自动开始竞技场必须显式提供本次 --arena-count，不能复用旧次数。');app.update_buttons();return
             if TASKS[app.task.get()]=='penguin' and args.penguin_quantity is None:
                 app.mode='blocked';app.status.set('自动开始买企鹅必须显式提供本次 --penguin-quantity，不能复用旧数量。');app.update_buttons();return
+            if TASKS[app.task.get()]=='secret_shop' and args.secret_refreshes is None:
+                app.mode='blocked';app.status.set('自动开始刷商店必须显式给出 --secret-refreshes。');app.update_buttons();return
             if app.scanning or not app.filtered:
                 if time.monotonic()<deadline:root.after(500,start_selected_once);return
                 app.mode='blocked';app.status.set('90秒内未找到唯一可用客户端，未启动任务。');app.update_buttons();return
@@ -496,6 +568,25 @@ def main():
         image=Image.new('RGB',(294,165),'#e8f4ec');app.photo=ImageTk.PhotoImage(image);app.preview.configure(image=app.photo,text='',height=165)
         root.update_idletasks();root.update()
         result={'width':root.winfo_width(),'height':root.winfo_height(),'workarea':app.workarea,'client_bounds':[root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),root.winfo_rooty()+root.winfo_height()],'scroll_region':app.body_canvas.cget('scrollregion'),'footer_bottom':app.stop_button.winfo_rooty()+app.stop_button.winfo_height(),'controls_visible':app.stop_button.winfo_ismapped(),'account_check_required':False,'observation_switch_present':False,'foreground_selector_present':hasattr(app,'input_box'),'count_limit_present':hasattr(app,'limit_box'),'continuous_run':True,'direct_start':not app.read_only,'client_modes':list(CLIENTS.values()),'tasks':list(TASKS.values())}
+        # Exercise the same Tk queue widgets in both workspace modes without scanning or saving.
+        from daily_model import URGENT
+        initial=app.plan.export()
+        assert initial['rows'][0]['category']!=URGENT and not initial['urgent_ordinary']
+        for mode in ('farm','daily'):
+            app.switch_workspace(mode)
+            app.plan.add()
+            root.update_idletasks();root.update()
+            v,b=app.plan.rows[-1]
+            assert URGENT in b[0]['values']
+            v[0].set(URGENT);b[0].event_generate('<<ComboboxSelected>>')
+            root.update_idletasks();root.update()
+            assert str(b[3]['state'])=='readonly' and tuple(map(str,b[3]['values']))==('1','2','3','4','5'), (mode,b[3]['state'],b[3]['values'])
+            assert tuple(b[2]['values'])==('一般难度','上级难度')
+            v[2].set('上级难度');v[3].set('5')
+            row=app.plan.export()['rows'][-1]
+            assert row=={'category':URGENT,'kind':URGENT,'level':'上级难度','count':5}
+            app.plan.delete(app.plan.rows[-1])
+        result['urgent_queue_check']=True
         atomic_json(home/'ui-check.json',result);root.after(500,root.destroy)
     try:root.mainloop()
     finally:
